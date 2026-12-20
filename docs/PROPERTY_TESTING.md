@@ -68,3 +68,54 @@ All high-value contracts should have:
 - Integrate cargo-fuzz for randomized mutation testing.
 - Automate property generation via proptest-style frameworks.
 - Extend invariants to multi-contract integration scenarios (e.g., flash loan + vault).
+
+---
+
+## Cross-contract authorization properties (#1181)
+
+`assertAuthScopeMatches` in `src/services/soroban/signingPrep.ts` walks the
+authorization tree returned by a Soroban simulation and refuses to sign if any
+node authorizes a contract/method the user did not approve.  The existing
+example-based tests in `tests/unit/soroban_service.test.ts` cover a fixed set
+of tree shapes.  The property tests added in
+`tests/unit/crossContractAuthorizationProperties.test.ts` systematically
+exercise the following dimensions:
+
+### Supported behavior
+
+| Property | Claim |
+| --- | --- |
+| **Arbitrary width** | Any number of sibling sub-invocations that all match the approved call are accepted; injecting one unlisted sibling at any position rejects. |
+| **Arbitrary depth (within bound)** | An escalating leaf at any depth d ∈ [0, 32] is caught; a valid tree of matching nodes at any depth ≤ 32 is accepted. |
+| **Multiple entries** | Any configuration of N entries where all match is accepted; inserting one escalating entry at any position in the list rejects. |
+| **`allowedTargets` composition** | Every target in `allowedTargets` is accepted at any depth ≤ 32; one target absent from the list rejects even when other listed targets appear in the same tree. |
+| **NUL-terminator stripping** | A node whose method name carries trailing NUL bytes (`transfer\0…`) matches the same bare method name in both the root and in `allowedTargets`. |
+| **Whitespace normalisation** | An `allowedTargets` entry with leading/trailing spaces still matches the corresponding tree node. |
+| **Arbitrary method names** | For any method name `m`, the exact string `m` is required; any other non-empty string rejects. |
+| **SDK accessor shape** | Nested trees expressed as method accessors (SDK shape) are traversed with the same accept/reject behaviour as raw-XDR plain-object trees. |
+| **Empty auth list** | Zero auth entries never throws, regardless of the approved intent. |
+
+### Failure cases
+
+- A node at depth ≤ `MAX_AUTH_TREE_DEPTH` (32) that is not in the approved set
+  or `allowedTargets` always throws `AuthScopeMismatchError` with `code =
+  "AUTH_SCOPE_MISMATCH"`.
+- A node nested strictly beyond depth 32 is **not inspected** (documented
+  trade-off, asserted by property).
+
+### Boundary conditions
+
+- Depth exactly 32: escalating leaf is still caught.
+- Depth exactly 33: escalating leaf is not inspected (beyond traversal bound).
+- Depth 0 (leaf is the root invocation itself): caught immediately.
+- Zero entries: always accepted.
+- One entry with zero sub-invocations: only the root is compared.
+
+### Compatibility requirements
+
+The property tests are pure in-process tests of the exported
+`assertAuthScopeMatches` function.  They do not require an RPC endpoint,
+database, or mock — they depend only on `fast-check` (already a devDependency)
+and the existing test setup.  The `MAX_AUTH_TREE_DEPTH = 32` constant is
+mirrored from `signingPrep.ts`; if that value changes, the boundary tests must
+be updated to match.
