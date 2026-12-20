@@ -334,4 +334,48 @@ describe('DiscordAdapter Slash Command Deferral & Single-Acknowledgment Lifecycl
       ephemeral: false,
     });
   });
+
+  it('boundary: unsupported interaction (no reply/deferReply/editReply/followUp) does not throw', async () => {
+    const backendClient = adapter.getBackendClient();
+    jest
+      .spyOn(backendClient, 'executeCommand')
+      .mockResolvedValue({ unsupported: true } as never);
+
+    const { interaction } = createMockCommandInteraction({
+      commandName: 'unsupported_cmd',
+      hasDeferReply: false,
+      hasEditReply: false,
+      hasFollowUp: false,
+    });
+
+    await expect(
+      (async () => {
+        adapter.getClient().emit('interactionCreate', interaction as never);
+        await flushMicrotasks();
+      })()
+    ).resolves.not.toThrow();
+  });
+
+  it.each([
+    ['fast path (deferred then edited)', { commandName: 'ping' }],
+    ['already deferred', { commandName: 'status', deferred: true }],
+    ['already replied', { commandName: 'next', replied: true }],
+    ['no editReply, falls back to followUp', { commandName: 'fallback_cmd', hasEditReply: false }],
+    ['no deferReply, falls back to initial reply', { commandName: 'legacy_mock', hasDeferReply: false, hasEditReply: false }],
+  ])(
+    'invariant: never attempts both an initial reply and a follow-up for the same interaction (%s)',
+    async (_label, opts) => {
+      const backendClient = adapter.getBackendClient();
+      jest.spyOn(backendClient, 'executeCommand').mockResolvedValue({ ok: true } as never);
+
+      const { interaction, replyFn, followUpFn } = createMockCommandInteraction(opts);
+
+      adapter.getClient().emit('interactionCreate', interaction as never);
+      await flushMicrotasks();
+
+      const repliedInitially = replyFn.mock.calls.length > 0;
+      const followedUp = (followUpFn?.mock.calls.length ?? 0) > 0;
+      expect(repliedInitially && followedUp).toBe(false);
+    }
+  );
 });
