@@ -71,6 +71,11 @@
   "peerDependencies": {
     "typescript": ">=4.5.2"
   },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
   "engines": {
     "node": ">=16.0.0"
   }

@@ -87,3 +87,73 @@ export function sumAmounts(values: string[], decimals: number): string {
   }
   return serializeScaledAmount(total, decimals);
 }
+
+/**
+ * How {@link roundForDisplay} resolves a dropped fractional remainder (#1238).
+ *
+ * `formatAmount`-style helpers across the SDK show full precision and never
+ * round, so two independent call sites that each reduce an amount to fewer
+ * decimal places for display (a wallet UI, a CLI table) had no shared rule to
+ * agree on and could render the same underlying amount differently. These
+ * three modes are exhaustive and explicit so a caller picks one on purpose
+ * rather than relying on whatever `toFixed`-style rounding a UI framework
+ * happens to default to.
+ */
+export type RoundingMode = "halfAwayFromZero" | "halfEven" | "truncate";
+
+/**
+ * Round a scaled amount down to fewer decimal places for display, as a
+ * canonical decimal string. Deterministic: same inputs always produce the
+ * same output, independent of locale or floating-point rounding.
+ *
+ * `units`/`decimals` describe the exact stored amount (as `parseScaledAmount`
+ * would produce); `displayDecimals` is how many fractional digits to keep.
+ * `displayDecimals >= decimals` returns the exact amount unchanged, scaled up
+ * with trailing zeros is never implied: {@link serializeScaledAmount} already
+ * drops trailing zeros, and this function does too, so a rounding mode never
+ * affects an amount it would not otherwise touch.
+ */
+export function roundForDisplay(
+  units: bigint,
+  decimals: number,
+  displayDecimals: number,
+  mode: RoundingMode = "halfAwayFromZero"
+): string {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new Error(`decimals must be an integer in [0, 18], got ${decimals}`);
+  }
+  if (!Number.isInteger(displayDecimals) || displayDecimals < 0) {
+    throw new Error(
+      `displayDecimals must be a non-negative integer, got ${displayDecimals}`
+    );
+  }
+  if (displayDecimals >= decimals) {
+    return serializeScaledAmount(units, decimals);
+  }
+
+  const negative = units < 0n;
+  const abs = negative ? -units : units;
+  const dropped = decimals - displayDecimals;
+  const divisor = 10n ** BigInt(dropped);
+  let kept = abs / divisor;
+  const remainder = abs % divisor;
+
+  if (remainder !== 0n) {
+    const remainderTimesTwo = remainder * 2n;
+    let roundUp: boolean;
+    if (mode === "truncate") {
+      roundUp = false;
+    } else if (remainderTimesTwo < divisor) {
+      roundUp = false;
+    } else if (remainderTimesTwo > divisor) {
+      roundUp = true;
+    } else {
+      // Exactly halfway: the two non-truncating modes disagree only here.
+      roundUp = mode === "halfAwayFromZero" ? true : kept % 2n === 1n;
+    }
+    if (roundUp) kept += 1n;
+  }
+
+  const result = negative ? -kept : kept;
+  return serializeScaledAmount(result, displayDecimals);
+}

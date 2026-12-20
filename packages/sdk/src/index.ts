@@ -3,6 +3,8 @@ export {
   parseScaledAmount,
   serializeScaledAmount,
   sumAmounts,
+  roundForDisplay,
+  RoundingMode,
 } from "./fixedAmount";
 export * from "./canonical";
 export { canonicalize } from "./canonical";
