@@ -314,7 +314,12 @@ export class MultisigWizard implements Workflow {
    * only now that the signer/threshold configuration has been explicitly
    * confirmed (#1302). A backend rejection or timeout is reported as a
    * recoverable workflow outcome -- the wizard never claims the wallet was
-   * created unless the backend actually confirms it.
+   * created unless the backend actually confirms it. The call is keyed by
+   * this workflow's own `workflowId` as the idempotency key (#1304) --
+   * stable across retries since it is generated once in `start()` and
+   * persisted with the rest of the workflow state, so a repeated or
+   * retried confirmation for the same session never submits the setup
+   * twice.
    */
   private async completeWizard(state: WorkflowState): Promise<WorkflowResult> {
     const config = state.data as unknown as MultisigConfig;
@@ -331,7 +336,8 @@ export class MultisigWizard implements Workflow {
     const creation = await botWorkflowManager.createMultisigWallet(
       state.userId,
       state.platform,
-      { threshold: config.threshold, signers: config.signers }
+      { threshold: config.threshold, signers: config.signers },
+      state.workflowId
     );
 
     if (!creation.success) {

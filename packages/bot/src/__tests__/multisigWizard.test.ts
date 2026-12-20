@@ -26,6 +26,24 @@ function makeState(step: number, data: Record<string, unknown> = {}): WorkflowSt
   };
 }
 
+function idempotentConfirmedState(workflowId = "msig_fixed"): WorkflowState {
+  return {
+    workflowId,
+    userId: "user1",
+    platform: "discord",
+    type: "multisig_wizard",
+    step: 5,
+    data: {
+      threshold: 2,
+      signers: [
+        { key: VALID_KEY_1, weight: 1 },
+        { key: VALID_KEY_2, weight: 1 },
+      ],
+    },
+    isComplete: false,
+  };
+}
+
 describe("MultisigWizard", () => {
   let wizard: MultisigWizard;
 
@@ -268,6 +286,85 @@ describe("MultisigWizard", () => {
       const result = await wizard.processInput(confirmedState(), "yes");
       expect(result.message).not.toMatch(/created/i);
       expect(result.isComplete).toBe(false);
+    });
+  });
+
+  describe("idempotency across repeated confirmations (#1304)", () => {
+    it("submits only one backend request when two confirmations race before the backend commits", async () => {
+      let resolveFetch!: (value: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+      const fetchSpy = jest.spyOn(global, "fetch").mockImplementation(() => pending);
+
+      const state = idempotentConfirmedState("msig_race");
+      const first = wizard.processInput(state, "yes");
+      const second = wizard.processInput(state, "yes");
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      resolveFetch(response({ walletId: "wallet-race" }));
+      const [firstResult, secondResult] = await Promise.all([first, second]);
+
+      expect(firstResult.message).toContain("wallet-race");
+      expect(secondResult.message).toContain("wallet-race");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not re-submit a confirmation retried after the backend already committed", async () => {
+      const fetchSpy = jest
+        .spyOn(global, "fetch")
+        .mockImplementation(async () => response({ walletId: "wallet-committed" }));
+
+      const state = idempotentConfirmedState("msig_committed");
+      const first = await wizard.processInput(state, "yes");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Simulate a retried confirmation for the same session/workflowId.
+      const second = await wizard.processInput(state, "yes");
+
+      expect(first.message).toContain("wallet-committed");
+      expect(second.message).toContain("wallet-committed");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("allows a genuine retry after a recoverable (5xx) failure, without caching the failure", async () => {
+      const fetchSpy = jest
+        .spyOn(global, "fetch")
+        .mockImplementationOnce(async () => response({}, 503))
+        .mockImplementationOnce(async () => response({ walletId: "wallet-after-retry" }));
+
+      const state = idempotentConfirmedState("msig_retry");
+      const first = await wizard.processInput(state, "yes");
+      expect(first.message).toMatch(/failed/i);
+      expect(first.isComplete).toBe(false);
+
+      const second = await wizard.processInput(state, "yes");
+      expect(second.message).toContain("wallet-after-retry");
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("uses distinct idempotency keys for two different workflow sessions", async () => {
+      const fetchSpy = jest
+        .spyOn(global, "fetch")
+        .mockImplementation(async () => response({ walletId: "wallet-x" }));
+
+      await wizard.processInput(idempotentConfirmedState("msig_session_a"), "yes");
+      await wizard.processInput(idempotentConfirmedState("msig_session_b"), "yes");
+
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("sends the idempotency key as a request header", async () => {
+      const fetchSpy = jest
+        .spyOn(global, "fetch")
+        .mockImplementation(async () => response({ walletId: "wallet-header" }));
+
+      await wizard.processInput(idempotentConfirmedState("msig_header_check"), "yes");
+
+      const [, init] = fetchSpy.mock.calls[0];
+      const headers = (init as RequestInit).headers as Record<string, string>;
+      expect(headers["Idempotency-Key"]).toBe("msig_header_check");
     });
   });
 });
