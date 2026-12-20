@@ -184,7 +184,7 @@ export interface CacheConfig {
     host: string;
     port: number;
     ttl: number;
-    protocol?: 'http' | 'https';
+    protocol?: 'http' | 'https' | 'redis' | 'memcached';
     timeoutMs?: number;
     fetcher?: typeof fetch;
     provider?: {
@@ -201,6 +201,7 @@ export interface CacheConfig {
       clear(): Promise<void>;
       size?: () => number | Promise<number>;
     };
+    
   };
 }
 

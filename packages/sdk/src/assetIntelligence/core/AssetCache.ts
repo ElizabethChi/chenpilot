@@ -7,6 +7,7 @@ import { MemoryCache } from '../cache/MemoryCache';
 import { PersistentCache } from '../cache/PersistentCache';
 import { CacheKey } from '../cache/CacheKey';
 import { CachePolicy, EvictionPolicy } from '../cache/CachePolicy';
+import { validateCacheConfig, RemoteCacheProtocol } from '../cache/CacheConfigValidation';
 import { Asset, AssetData } from './types';
 
 export interface RemoteCacheProvider {
@@ -32,11 +33,11 @@ export interface CacheConfig {
     host: string;
     port: number;
     ttl: number;
-    protocol?: 'http' | 'https';
     timeoutMs?: number;
     fetcher?: typeof fetch;
     provider?: RemoteCacheProvider;
     client?: RemoteCacheProvider;
+    protocol?: RemoteCacheProtocol;
   };
 }
 
@@ -67,6 +68,7 @@ export class AssetCache {
   private remoteProvider: RemoteCacheProvider | null;
 
   constructor(config: CacheConfig) {
+    validateCacheConfig(config);
     this.config = config;
     this.cachePolicy = new CachePolicy(EvictionPolicy.LRU);
     this.memoryCache = new MemoryCache(config.memory.maxSize, config.memory.ttl);

@@ -15,6 +15,12 @@ export { TrustRegistry } from './trust/TrustRegistry';
 export { MemoryCache } from './cache/MemoryCache';
 export { PersistentCache } from './cache/PersistentCache';
 export { CacheKey } from './cache/CacheKey';
+export {
+  validateCacheConfig,
+  CacheConfigValidationError,
+  SUPPORTED_REMOTE_CACHE_PROTOCOLS,
+} from './cache/CacheConfigValidation';
+export type { CacheConfigErrorCode, RemoteCacheProtocol } from './cache/CacheConfigValidation';
 export { CachePolicy, EvictionPolicy } from './cache/CachePolicy';
 
 export { AssetValidator } from './compatibility/AssetValidator';
