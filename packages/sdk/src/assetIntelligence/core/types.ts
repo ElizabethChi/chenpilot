@@ -184,6 +184,22 @@ export interface CacheConfig {
     host: string;
     port: number;
     ttl: number;
+    protocol?: 'http' | 'https';
+    fetcher?: typeof fetch;
+    provider?: {
+      get(key: string): Promise<unknown | null>;
+      set(key: string, entry: any, ttl?: number): Promise<void>;
+      delete(key: string): Promise<void>;
+      clear(): Promise<void>;
+      size?: () => number | Promise<number>;
+    };
+    client?: {
+      get(key: string): Promise<unknown | null>;
+      set(key: string, entry: any, ttl?: number): Promise<void>;
+      delete(key: string): Promise<void>;
+      clear(): Promise<void>;
+      size?: () => number | Promise<number>;
+    };
   };
 }
 

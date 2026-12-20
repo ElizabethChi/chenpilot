@@ -96,7 +96,17 @@ class AssetCache {
 **Cache Layers**:
 - **L1 Memory Cache**: Fast in-memory cache (LRU eviction)
 - **L2 Persistent Cache**: Disk-based cache for persistence
-- **L3 Remote Cache**: Optional Redis/memcached for distributed systems
+- **L3 Remote Cache**: Optional HTTP cache service for distributed systems
+
+When `remote.enabled` is true, reads are performed after L1 and L2 misses.
+A valid, unexpired remote entry is promoted into memory and persistent
+caches. Remote misses, expired entries, malformed entries, and provider
+failures are handled as cache misses or errors without blocking the local
+cache tiers. The remote provider is configurable with `remote.provider`;
+otherwise the SDK uses an HTTP `GET`/`PUT`/`DELETE` service at
+`http[s]://<host>:<port>/cache/<key>`. Cache operations fail open: an
+unavailable or rejecting remote provider increments `stats.remote.errors`
+instead of rejecting asset lookups.
 
 ### 3. CacheInvalidator (Cache Invalidation Logic)
 
