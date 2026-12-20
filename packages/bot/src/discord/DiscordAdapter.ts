@@ -34,6 +34,11 @@ import {
   DiscordCommandDto,
   userFacingValidationMessage,
 } from './dto/commandOptions.dto';
+import {
+  CommandAuditSink,
+  InMemoryCommandAuditSink,
+  recordCommandDecision,
+} from './commandAudit';
 
 /**
  * Channels that can receive a plain-text follow-up (warning notice or
@@ -76,6 +81,8 @@ export interface DiscordAdapterConfig {
   moderationAuditFilePath?: string;
   /** Optional custom audit sink; takes precedence over moderationAuditFilePath. */
   moderationAuditSink?: ModerationAuditSink;
+  /** Optional custom sink for role-gate command-decision auditing; defaults to an in-memory sink. */
+  commandAuditSink?: CommandAuditSink;
 }
 
 export class DiscordAdapter {
@@ -86,10 +93,12 @@ export class DiscordAdapter {
   private backendClient: SafeBackendClient;
   private moderationEngine: ModerationPolicyEngine;
   private moderationAuditSink: ModerationAuditSink;
+  private commandAuditSink: CommandAuditSink;
   private moderationEnabled: boolean;
   private moderationLogChannelId?: string;
   private config: DiscordAdapterConfig;
   private readinessState: DiscordReadinessState = 'starting';
+  private stopped = false;
 
   constructor(config: DiscordAdapterConfig) {
     this.config = config;
@@ -138,6 +147,8 @@ export class DiscordAdapter {
       auditSinks: [this.moderationAuditSink],
     });
 
+    this.commandAuditSink = config.commandAuditSink ?? new InMemoryCommandAuditSink();
+
     // Setup event handlers
     this.setupEventHandlers();
   }
@@ -150,12 +161,36 @@ export class DiscordAdapter {
   }
 
   /**
-   * Stop the Discord adapter
+   * Stop the Discord adapter and release every resource it owns, exactly
+   * once (#1310). A second or later call is a no-op: `stop()` must be
+   * safe to call multiple times (e.g. from overlapping shutdown signal
+   * handlers) without double-destroying the client or double-clearing a
+   * cache that something else may already be using again after a
+   * restart.
+   *
+   * Resources released here:
+   *  - `client`: discord.js `Client.destroy()` logs out and tears down
+   *    the gateway connection. Event listeners registered once in the
+   *    constructor's `setupEventHandlers()` are never re-registered by
+   *    `start()`, so they are not duplicated across a stop/start cycle.
+   *  - `threadSafety`: per-thread processed-message history, cleared.
+   *  - `roleGate`: cached role-membership lookups, cleared.
+   *  - `buttonHandler`: per-user rate-limit counters, cleared. Its
+   *    registered button callbacks are intentionally *not* cleared here
+   *    -- they are static route registrations, not per-session state.
+   *
+   * Deliberately NOT released:
+   *  - `moderationAuditSink`: the audit trail is meant to survive a
+   *    restart for post-incident review, not be wiped on shutdown.
    */
   async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+
     await this.client.destroy();
     this.threadSafety.clearAllHistory();
     this.roleGate.clearCache();
+    this.buttonHandler.clearRateLimits();
     this.readinessState = 'stopped';
   }
 
@@ -329,12 +364,30 @@ export class DiscordAdapter {
     );
 
     if (!canExecute) {
+      // Audit the denial before replying (#1312). A sink failure must
+      // never change the denial outcome -- recordCommandDecision never
+      // throws -- and the backend is never called for a denied command.
+      await recordCommandDecision(this.commandAuditSink, {
+        commandName,
+        guildId: interaction.guildId ?? '',
+        decision: 'denied',
+        userId: interaction.user.id,
+        correlationId: interaction.id,
+      });
       await interaction.reply({
         content: 'You do not have permission to use this command',
         ephemeral: true,
       });
       return;
     }
+
+    await recordCommandDecision(this.commandAuditSink, {
+      commandName,
+      guildId: interaction.guildId ?? '',
+      decision: 'allowed',
+      userId: interaction.user.id,
+      correlationId: interaction.id,
+    });
 
     // Validate and map raw options into versioned DTO
     let commandDto: DiscordCommandDto;
@@ -532,6 +585,14 @@ export class DiscordAdapter {
    */
   getModerationAuditSink(): ModerationAuditSink {
     return this.moderationAuditSink;
+  }
+
+  /**
+   * Read-only access to the command decision audit trail — used by tests
+   * and security review tooling.
+   */
+  getCommandAuditSink(): CommandAuditSink {
+    return this.commandAuditSink;
   }
 
   /**
