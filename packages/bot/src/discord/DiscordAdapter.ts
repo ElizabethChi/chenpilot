@@ -40,6 +40,15 @@ import {
  */
 type SendableChannel = TextChannel;
 
+/**
+ * Gateway readiness lifecycle for operators gating bot-dependent workflows:
+ *  - starting:  constructed, login not yet confirmed by Discord.
+ *  - ready:     gateway login succeeded (the 'ready' event fired).
+ *  - degraded:  a previously-ready gateway lost its shard connection.
+ *  - stopped:   stop() was called; the client was destroyed.
+ */
+export type DiscordReadinessState = 'starting' | 'ready' | 'degraded' | 'stopped';
+
 function isSendableChannel(channel: unknown): channel is SendableChannel {
   const type = (channel as { type?: ChannelType } | null)?.type;
   return (
@@ -78,6 +87,7 @@ export class DiscordAdapter {
   private moderationEnabled: boolean;
   private moderationLogChannelId?: string;
   private config: DiscordAdapterConfig;
+  private readinessState: DiscordReadinessState = 'starting';
 
   constructor(config: DiscordAdapterConfig) {
     this.config = config;
@@ -144,6 +154,15 @@ export class DiscordAdapter {
     await this.client.destroy();
     this.threadSafety.clearAllHistory();
     this.roleGate.clearCache();
+    this.readinessState = 'stopped';
+  }
+
+  /**
+   * Current gateway readiness state. Never reports 'ready' before the
+   * gateway's 'ready' event fires, regardless of how long login takes.
+   */
+  getReadinessState(): DiscordReadinessState {
+    return this.readinessState;
   }
 
   /**
@@ -151,7 +170,22 @@ export class DiscordAdapter {
    */
   private setupEventHandlers(): void {
     this.client.on('ready', () => {
-      // TODO: Log ready state
+      this.readinessState = 'ready';
+    });
+
+    // A shard losing its gateway connection degrades readiness without
+    // tearing the adapter down; shard recovery restores it to ready.
+    this.client.on('shardDisconnect', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'degraded';
+    });
+    this.client.on('shardReconnecting', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'degraded';
+    });
+    this.client.on('shardResume', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'ready';
+    });
+    this.client.on('shardReady', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'ready';
     });
 
     this.client.on('interactionCreate', async (interaction) => {
@@ -273,6 +307,17 @@ export class DiscordAdapter {
    */
   private async handleCommandInteraction(interaction: ChatInputCommandInteraction): Promise<void> {
     const commandName = interaction.commandName;
+
+    // Reject unsupported direct-message calls before role evaluation. A
+    // missing guildId must never be silently coerced into an empty guild ID
+    // for a command declared guild-only.
+    if (!interaction.guildId && this.roleGate.isGuildOnly(commandName)) {
+      await interaction.reply({
+        content: 'This command can only be used in a server.',
+        ephemeral: true,
+      });
+      return;
+    }
 
     // Check role gate
     const canExecute = await this.roleGate.checkGate(
