@@ -1,5 +1,6 @@
 import { HorizonClient, AccountOffer } from "../horizonClient";
 import { isSdkError, isRecoverableError } from "../errors";
+import { createConcurrencyLimiter } from "../concurrencyLimiter";
 
 // Mock fetch function
 const createMockFetch = (responses: Map<string, unknown>) => {
@@ -1002,6 +1003,80 @@ describe("HorizonClient", () => {
       );
 
       expect(capturedUrl).toContain(`cursor=${cursor}`);
+    });
+  });
+
+  describe("configurable concurrency budget (#1233)", () => {
+    const account = "GBBD47UZQ5PL46VYUWWK7VJT3BNNNL2DJNQB6JQ4YQQB7O2KH6F6PQ5J";
+
+    const trackingFetch = () => {
+      let active = 0;
+      let maxActive = 0;
+      const fetchFn = async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        active--;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            _links: { self: { href: "" } },
+            _embedded: { records: [] },
+          }),
+          text: async () => "",
+        };
+      };
+      return { fetchFn, getMaxActive: () => maxActive };
+    };
+
+    it("leaves requests unbounded when concurrency is omitted", async () => {
+      const { fetchFn, getMaxActive } = trackingFetch();
+      const client = new HorizonClient({ fetchFn });
+
+      expect(client.activeRequestCount).toBe(0);
+      expect(client.queuedRequestCount).toBe(0);
+
+      await Promise.all([
+        client.getAccountOffers(account),
+        client.getAccountOffers(account),
+        client.getAccountOffers(account),
+      ]);
+
+      expect(getMaxActive()).toBe(3);
+    });
+
+    it("caps in-flight requests at maxConcurrent when a number is passed", async () => {
+      const { fetchFn, getMaxActive } = trackingFetch();
+      const client = new HorizonClient({ fetchFn, concurrency: 1 });
+
+      const requests = Promise.all([
+        client.getAccountOffers(account),
+        client.getAccountOffers(account),
+        client.getAccountOffers(account),
+      ]);
+
+      expect(client.queuedRequestCount).toBe(2);
+
+      await requests;
+
+      expect(getMaxActive()).toBe(1);
+    });
+
+    it("shares one concurrency budget across two client instances", async () => {
+      const { fetchFn, getMaxActive } = trackingFetch();
+      const limiter = createConcurrencyLimiter({ maxConcurrent: 1 });
+      const clientA = new HorizonClient({ fetchFn, concurrency: limiter });
+      const clientB = new HorizonClient({ fetchFn, concurrency: limiter });
+
+      await Promise.all([
+        clientA.getAccountOffers(account),
+        clientB.getAccountOffers(account),
+      ]);
+
+      expect(getMaxActive()).toBe(1);
+      expect(clientA.activeRequestCount).toBe(0);
+      expect(clientB.queuedRequestCount).toBe(0);
     });
   });
 });

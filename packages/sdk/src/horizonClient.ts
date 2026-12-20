@@ -10,6 +10,7 @@ import {
 } from "./abort";
 import type { AbortSignalLike } from "./types";
 import { providerUnavailableError, providerRequestError, SdkError } from "./errors";
+import { ConcurrencyLimiter } from "./concurrencyLimiter";
 
 export interface RetryConfig {
   maxAttempts?: number;
@@ -94,6 +95,13 @@ export interface HorizonClientOptions {
   fetchFn?: FetchLike;
   timeout?: number;
   retry?: RetryConfig;
+  /**
+   * Bounds how many requests this client has in flight at once (#1233).
+   * A plain number is shorthand for `{ maxConcurrent: number }`. Shared
+   * across every call this instance makes; omit it to leave requests
+   * unbounded (the previous, still-default behavior).
+   */
+  concurrency?: number | ConcurrencyLimiter;
 }
 
 /**
@@ -104,6 +112,7 @@ export class HorizonClient {
   private fetch: FetchLike;
   private timeout?: number;
   private retryConfig: Required<RetryConfig>;
+  private concurrencyLimiter: ConcurrencyLimiter | null;
 
   constructor(options: HorizonClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? "https://horizon.stellar.org";
@@ -115,6 +124,30 @@ export class HorizonClient {
       maxDelayMs: options.retry?.maxDelayMs ?? 5000,
       backoffMultiplier: options.retry?.backoffMultiplier ?? 2,
     };
+    this.concurrencyLimiter =
+      options.concurrency === undefined
+        ? null
+        : options.concurrency instanceof ConcurrencyLimiter
+          ? options.concurrency
+          : new ConcurrencyLimiter({ maxConcurrent: options.concurrency });
+  }
+
+  /** Requests this client currently has in flight (0 when concurrency is unbounded). */
+  get activeRequestCount(): number {
+    return this.concurrencyLimiter?.activeCount ?? 0;
+  }
+
+  /** Requests waiting for a free slot (0 when concurrency is unbounded). */
+  get queuedRequestCount(): number {
+    return this.concurrencyLimiter?.queuedCount ?? 0;
+  }
+
+  private boundedFetch(url: string, init: FetchOptions): Promise<Response> {
+    if (!this.concurrencyLimiter) return this.fetch(url, init);
+    return this.concurrencyLimiter.run(
+      () => this.fetch(url, init),
+      init.signal as AbortSignalLike | undefined
+    );
   }
 
   /**
@@ -172,7 +205,7 @@ export class HorizonClient {
       const combined = combineSignals(attemptTimeout, options?.signal);
       try {
         throwIfAborted(combined.signal);
-        const response = await this.fetch(url, {
+        const response = await this.boundedFetch(url, {
           signal: combined.signal as AbortSignal | undefined,
         });
 

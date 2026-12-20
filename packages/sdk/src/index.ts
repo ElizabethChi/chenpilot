@@ -71,6 +71,7 @@ export * from "./memos";
 export * from "./soroban";
 export * from "./events";
 export * from "./horizonClient";
+export * from "./concurrencyLimiter";
 export * from "./schemaValidator";
 export * from "./sequenceManager";
 export * from "./stellarSequenceHelper";
