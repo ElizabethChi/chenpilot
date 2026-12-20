@@ -7,6 +7,7 @@ import {
   DiscordInteraction,
   InteractionResult,
 } from './types';
+import { parseComponentId } from '../../componentId';
 
 type ButtonCallback = (interaction: DiscordInteraction, data: any) => Promise<InteractionResult<any>>;
 
@@ -50,13 +51,41 @@ export class ButtonHandler {
       };
     }
 
-    const handler = this.handlers.get(customId);
+    // Reject a malformed or unsupported-version component ID before any
+    // handler is invoked (#1311). A plain, unversioned ID is "legacy" --
+    // every ID registered before this scheme existed -- and is accepted
+    // as-is for backward compatibility.
+    const parsed = parseComponentId(customId);
+    if (parsed.kind === 'malformed') {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_INTERACTION',
+          message: `Malformed component id: ${customId}`,
+          recoverable: false,
+        },
+      };
+    }
+    if (parsed.kind === 'unsupported') {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_INTERACTION',
+          message: `Unsupported component id version ${parsed.version}: ${customId}`,
+          recoverable: false,
+          userMessage: 'This button is from an older or unsupported version and can no longer be used.',
+        },
+      };
+    }
+
+    const action = parsed.action;
+    const handler = this.handlers.get(action);
     if (!handler) {
       return {
         success: false,
         error: {
           code: 'INVALID_INTERACTION',
-          message: `No handler registered for button: ${customId}`,
+          message: `No handler registered for button: ${action}`,
           recoverable: false,
         },
       };
@@ -114,5 +143,10 @@ export class ButtonHandler {
    */
   clearRateLimits(): void {
     this.rateLimits.clear();
+  }
+
+  /** Number of users currently tracked by the rate limiter. Mainly for tests. */
+  get rateLimitedUserCount(): number {
+    return this.rateLimits.size;
   }
 }

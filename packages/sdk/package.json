@@ -26,6 +26,7 @@
     "test:coverage": "jest --coverage",
     "test:conformance": "jest --runInBand --testPathPattern=conformance",
     "test:examples": "node -r ts-node/register/transpile-only scripts/run-quick-start-examples.cjs",
+    "check:network-reference": "node -r ts-node/register/transpile-only scripts/checkNetworkReference.cjs",
     "clean": "rimraf dist",
     "docs": "typedoc --options typedoc.json",
     "benchmark": "node benchmarks/performance.js"
@@ -70,6 +71,11 @@
   },
   "peerDependencies": {
     "typescript": ">=4.5.2"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=16.0.0"

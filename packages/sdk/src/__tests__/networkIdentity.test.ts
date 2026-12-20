@@ -703,6 +703,26 @@ describe("ContractClient network identity integration", () => {
       })
     ).rejects.toMatchObject({ code: "NETWORK_MISMATCH" });
   });
+
+  it("refuses to submit (#1231's split-out submission method) on an RPC mismatch, same as execute", async () => {
+    const { fetcher } = makeRoutingFetcher({
+      "rpc.example.com": { kind: "rpc", passphrase: MAINNET_PASSPHRASE },
+    });
+    const client = new ContractClient({
+      network: "testnet",
+      rpcUrl: rpcUrl("rpc.example.com"),
+      fetcher,
+      verifyNetworkIdentity: true,
+    });
+
+    await expect(
+      client.submit({
+        contractId: "CCONTRACT",
+        method: "deposit",
+        signedTransactionXdr: "BASE64SIGNEDXDRPAYLOAD=",
+      })
+    ).rejects.toMatchObject({ code: "NETWORK_MISMATCH" });
+  });
 });
 
 describe("offline signing network validation", () => {

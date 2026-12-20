@@ -121,6 +121,8 @@ interface RoleGate {
   requireAll?: boolean;
   allowAdminOverride?: boolean;
   customCheck?: (userId: string, roles: string[]) => Promise<boolean>;
+  /** Guild-only commands reject a DM invocation before role evaluation. */
+  guildOnly?: boolean;
 }
 
 interface RoleCacheEntry {
@@ -131,6 +133,31 @@ interface RoleCacheEntry {
   ttl: number;
 }
 ```
+
+A command's guild availability is declared on its gate, not inferred from the
+interaction. `DiscordAdapter.handleCommandInteraction` checks
+`roleGate.isGuildOnly(commandName)` first: a `guildOnly: true` gate invoked
+from a DM (`interaction.guildId === null`) is rejected immediately with a
+private (`ephemeral: true`) notice, before `checkGate()` ever runs and before
+an empty guild ID is substituted into role lookup. A command with no
+registered gate, or a gate with `guildOnly` unset/false, remains available in
+DMs, matching prior behavior.
+
+### Gateway Readiness
+
+`DiscordAdapter.getReadinessState()` exposes the client's lifecycle state for
+operators gating bot-dependent workflows:
+
+- `starting` — constructed, login not yet confirmed by the gateway.
+- `ready` — the gateway's `ready` event fired (also reached again via
+  `shardResume`/`shardReady` after a reconnect).
+- `degraded` — a previously-ready shard disconnected or is reconnecting
+  (`shardDisconnect`/`shardReconnecting`).
+- `stopped` — `stop()` was called and the client was destroyed; no later
+  gateway event can move the adapter out of `stopped`.
+
+The state never reports `ready` before the gateway's `ready` event fires,
+regardless of how long `client.login()` takes.
 
 ## Command Module
 
@@ -471,6 +498,23 @@ class DiscordBackendIntegration {
   ): Promise<WorkflowTransitionResult<TState>>;
 }
 ```
+
+### Bounded Retry and Cancellation
+
+`SafeBackendClient.executeCommand(command, input, userId, signal?)` only
+retries backend errors `shouldRetry()` classifies as transient (network
+errors, request timeouts, and HTTP 5xx) — permanent failures (4xx, validation)
+fail after a single attempt. Retries are bounded by `retryConfig.maxAttempts`
+with exponential backoff (capped at `maxDelayMs`), and a circuit breaker opens
+after repeated failures against an endpoint.
+
+Every attempt within one `executeCommand()` call reuses the same generated
+`X-Idempotency-Key` header value, so a backend that de-duplicates by that key
+never double-applies a retried transient failure's side effects. An optional
+`AbortSignal` can be passed to cancel in-flight retries (checked before each
+attempt and again after the backoff delay); a cancelled call rejects with a
+`CommandError` carrying `details.cancelled: true` instead of firing another
+request.
 
 ## Migration Strategy
 

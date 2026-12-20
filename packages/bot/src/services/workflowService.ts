@@ -13,6 +13,14 @@ export interface BotPlatformAdapter {
   sendMessage(userId: string, message: string): Promise<boolean>;
 }
 
+/** Result of a multisig wallet creation request. */
+export interface MultisigCreationResult {
+  success: boolean;
+  walletId?: string;
+  recoverable?: boolean;
+  error?: string;
+}
+
 /**
  * Workflow State representing the current progress of a multi-step action
  */
@@ -71,6 +79,17 @@ export class BotWorkflowManager {
   private activeSessions: Map<string, WorkflowState> = new Map(); // Local cache
   private callbackOrigins: Map<string, CallbackOrigin> = new Map();
   private backendUrl: string;
+  /**
+   * Caches the in-flight or settled outcome of a multisig creation request
+   * by idempotency key (#1304), so a retried or duplicate confirmation
+   * never submits the same setup twice -- whether the retry races a
+   * request still in flight or arrives after the backend already
+   * committed it.
+   */
+  private multisigCreationByIdempotencyKey: Map<
+    string,
+    Promise<MultisigCreationResult>
+  > = new Map();
 
   constructor(backendUrl?: string) {
     this.backendUrl =
@@ -277,6 +296,80 @@ export class BotWorkflowManager {
     }
 
     return result;
+  }
+
+  /**
+   * Create a multisig wallet on the backend, once per idempotency key
+   * (#1304). A repeated confirmation or retried interaction passing the
+   * same key never submits the request twice: a call racing one already
+   * in flight shares that same pending promise, and a call arriving after
+   * the backend already committed gets the cached, settled result instead
+   * of re-posting. Unlike {@link checkRiskPolicy}, this never fails open:
+   * a network error or backend rejection is reported back as a recoverable
+   * or terminal outcome, never silently treated as success, since the
+   * caller must never claim a wallet was created when it wasn't (#1302).
+   */
+  async createMultisigWallet(
+    userId: string,
+    platform: "discord" | "telegram",
+    config: { threshold: number; signers: Array<{ key: string; weight: number }> },
+    idempotencyKey: string
+  ): Promise<MultisigCreationResult> {
+    const cached = this.multisigCreationByIdempotencyKey.get(idempotencyKey);
+    if (cached) return cached;
+
+    const request = this.performMultisigCreation(userId, platform, config, idempotencyKey);
+    this.multisigCreationByIdempotencyKey.set(idempotencyKey, request);
+
+    const result = await request;
+    if (!result.success && result.recoverable) {
+      // A transient failure must not poison the cache: a genuine retry
+      // with the same key should be allowed to actually try again.
+      this.multisigCreationByIdempotencyKey.delete(idempotencyKey);
+    }
+    return result;
+  }
+
+  private async performMultisigCreation(
+    userId: string,
+    platform: "discord" | "telegram",
+    config: { threshold: number; signers: Array<{ key: string; weight: number }> },
+    idempotencyKey: string
+  ): Promise<MultisigCreationResult> {
+    try {
+      const response = await fetch(`${this.backendUrl}/api/multisig/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify({ userId, platform, ...config }),
+      });
+
+      if (!response.ok) {
+        // 5xx/429 are transient backend conditions; anything else is a
+        // deterministic rejection (bad request, duplicate signer, etc.).
+        const recoverable = response.status >= 500 || response.status === 429;
+        let error = `Backend rejected multisig creation (${response.status})`;
+        try {
+          const body = (await response.json()) as { error?: string };
+          if (body?.error) error = body.error;
+        } catch {
+          // Response had no JSON body; keep the generic message.
+        }
+        return { success: false, recoverable, error };
+      }
+
+      const result = (await response.json()) as { walletId: string };
+      return { success: true, walletId: result.walletId };
+    } catch (error) {
+      console.error("Error creating multisig wallet:", error);
+      return {
+        success: false,
+        recoverable: true,
+        error: "Could not reach the backend to create the wallet",
+      };
+    }
   }
 
   /**

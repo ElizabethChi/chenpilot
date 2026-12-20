@@ -4,7 +4,11 @@ import {
   deploymentManager,
   DeploymentConfig,
   DeploymentStatus,
+  evaluateIngestionFreshness,
 } from "./deploymentManager";
+
+/** How stale ledger ingestion may be before it blocks a cutover (#1274). */
+const DEFAULT_MAX_INGESTION_LAG_MS = 2 * 60 * 1000;
 
 const router = Router();
 
@@ -198,6 +202,45 @@ router.get("/instances/:instanceId/should-accept", (req: Request, res: Response)
     res.json({
       success: true,
       shouldAccept,
+    });
+  } catch (error) {
+    res.status(500).json({
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+});
+
+/**
+ * Report ledger-ingestion freshness for an instance, gating whether it is
+ * considered healthy for cutover (#1274). Accepts either an already-computed
+ * `fresh` boolean, or a `lastLedgerClosedAt` ISO timestamp (and optional
+ * `maxLagMs`, default 2 minutes) to compute it from the same rule everywhere.
+ */
+router.post("/instances/:instanceId/ingestion-freshness", (req: Request, res: Response) => {
+  try {
+    const { instanceId } = req.params;
+    const { fresh, lastLedgerClosedAt, maxLagMs } = req.body ?? {};
+
+    let resolvedFresh: boolean;
+    if (typeof fresh === "boolean") {
+      resolvedFresh = fresh;
+    } else if (typeof lastLedgerClosedAt === "string") {
+      resolvedFresh = evaluateIngestionFreshness(
+        lastLedgerClosedAt,
+        typeof maxLagMs === "number" ? maxLagMs : DEFAULT_MAX_INGESTION_LAG_MS
+      );
+    } else {
+      return res.status(400).json({
+        error: "either fresh (boolean) or lastLedgerClosedAt (ISO string) is required",
+      });
+    }
+
+    deploymentManager.recordIngestionFreshness(instanceId, resolvedFresh);
+
+    res.json({
+      success: true,
+      instanceId,
+      ingestionFresh: resolvedFresh,
     });
   } catch (error) {
     res.status(500).json({

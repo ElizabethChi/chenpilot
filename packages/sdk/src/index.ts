@@ -3,6 +3,8 @@ export {
   parseScaledAmount,
   serializeScaledAmount,
   sumAmounts,
+  roundForDisplay,
+  RoundingMode,
 } from "./fixedAmount";
 export * from "./canonical";
 export { canonicalize } from "./canonical";
@@ -71,6 +73,7 @@ export * from "./memos";
 export * from "./soroban";
 export * from "./events";
 export * from "./horizonClient";
+export * from "./concurrencyLimiter";
 export * from "./schemaValidator";
 export * from "./sequenceManager";
 export * from "./stellarSequenceHelper";
@@ -98,6 +101,9 @@ export {
   ResultSpec,
   validateResultSpec,
   ContractResult,
+  SubmissionResult,
+  ConfirmationResult,
+  ConfirmOptions,
 } from "./contractClient";
 export * from "./advancedOps";
 export * from "./signerSession";

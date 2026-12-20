@@ -443,4 +443,40 @@ export class DataExportService {
       }
     }
   }
+
+  /**
+   * Remove export jobs whose completion (or, for a job that never finished,
+   * creation) is older than `maxAgeMs` (#1275). Generated exports are not
+   * meant to live forever in the in-memory job store — see
+   * `docs/EXPORT_RETENTION.md` for the retention window this is expected to
+   * be called with and who is responsible for calling it on a schedule.
+   *
+   * A `pending`/`processing` job is only purged by its `createdAt` age, since
+   * it has no `completedAt` yet; this intentionally also reaps jobs stuck
+   * mid-flight well past any reasonable processing time, rather than letting
+   * a crashed job linger in the store forever.
+   *
+   * Returns the ids of every job removed, for logging/auditing by the caller.
+   */
+  purgeExpiredExports(maxAgeMs: number, now: Date = new Date()): string[] {
+    const purged: string[] = [];
+    const nowMs = now.getTime();
+
+    for (const [id, job] of this.exportJobs.entries()) {
+      const referenceTimestamp = job.completedAt ?? job.createdAt;
+      const referenceMs = Date.parse(referenceTimestamp);
+      if (Number.isNaN(referenceMs)) {
+        // A job with an unparseable timestamp cannot have its age judged;
+        // leave it rather than guessing, same philosophy as the auth-tree
+        // guards elsewhere in this codebase that skip what they cannot read.
+        continue;
+      }
+      if (nowMs - referenceMs > maxAgeMs) {
+        this.exportJobs.delete(id);
+        purged.push(id);
+      }
+    }
+
+    return purged;
+  }
 }

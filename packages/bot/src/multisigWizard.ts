@@ -142,7 +142,10 @@ export class MultisigWizard implements Workflow {
   }
 
   /**
-   * Step 3: Collect signer keys
+   * Step 3: Collect signer keys. Validates Stellar address encoding and
+   * rejects duplicate signers before the threshold step is reached (#1303).
+   * Invalid input stays on this step with field-specific feedback and
+   * never echoes back the rejected value itself.
    */
   private handleStep3(state: WorkflowState, input: string): WorkflowResult {
     const signers = state.data.signers as Array<{
@@ -282,7 +285,7 @@ export class MultisigWizard implements Workflow {
   /**
    * Step 5: Confirm configuration
    */
-  private handleStep5(state: WorkflowState, input: string): WorkflowResult {
+  private async handleStep5(state: WorkflowState, input: string): Promise<WorkflowResult> {
     const trimmedInput = input.trim().toLowerCase();
 
     if (
@@ -306,12 +309,20 @@ export class MultisigWizard implements Workflow {
   }
 
   /**
-   * Complete the wizard and return the final configuration
+   * Complete the wizard: calls the backend to create the multisig wallet
+   * only now that the signer/threshold configuration has been explicitly
+   * confirmed (#1302). A backend rejection or timeout is reported as a
+   * recoverable workflow outcome -- the wizard never claims the wallet was
+   * created unless the backend actually confirms it. The call is keyed by
+   * this workflow's own `workflowId` as the idempotency key (#1304) --
+   * stable across retries since it is generated once in `start()` and
+   * persisted with the rest of the workflow state, so a repeated or
+   * retried confirmation for the same session never submits the setup
+   * twice.
    */
-  private completeWizard(state: WorkflowState): WorkflowResult {
+  private async completeWizard(state: WorkflowState): Promise<WorkflowResult> {
     const config = state.data as unknown as MultisigConfig;
 
-    // Validate final configuration
     const totalWeight = config.signers.reduce((sum, s) => sum + s.weight, 0);
     if (totalWeight < config.threshold) {
       return {
@@ -320,8 +331,26 @@ export class MultisigWizard implements Workflow {
       };
     }
 
+    const { botWorkflowManager } = await import("./services/workflowService");
+    const creation = await botWorkflowManager.createMultisigWallet(
+      state.userId,
+      state.platform,
+      { threshold: config.threshold, signers: config.signers },
+      state.workflowId
+    );
+
+    if (!creation.success) {
+      const retryHint = creation.recoverable
+        ? "Please reply 'yes' to try again, or 'no' to cancel."
+        : "Please start over with 'no' to cancel.";
+      return {
+        message: `⚠️ Wallet creation failed: ${creation.error ?? "unknown error"}. ${retryHint}`,
+        isComplete: !creation.recoverable,
+      };
+    }
+
     return {
-      message: this.getSummaryMessage(config),
+      message: this.getSummaryMessage(config, creation.walletId),
       isComplete: true,
       data: state.data,
     };
@@ -399,7 +428,7 @@ export class MultisigWizard implements Workflow {
   /**
    * Get a summary of the multisig configuration
    */
-  private getSummaryMessage(config: MultisigConfig): string {
+  private getSummaryMessage(config: MultisigConfig, walletId?: string): string {
     const signersList = config.signers
       .map(
         (s, i) => `${i + 1}. \`${s.key.slice(0, 8)}...\` (weight: ${s.weight})`
@@ -409,6 +438,7 @@ export class MultisigWizard implements Workflow {
     const totalWeight = config.signers.reduce((sum, s) => sum + s.weight, 0);
 
     return (
+      (walletId ? `✅ **Multisig wallet created!** (\`${walletId}\`)\n\n` : "") +
       `**Configuration Summary:**\n\n` +
       `📊 Threshold: ${config.threshold}\n` +
       `⚖️ Total Weight: ${totalWeight}\n` +

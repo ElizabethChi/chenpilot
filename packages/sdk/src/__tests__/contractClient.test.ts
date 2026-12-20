@@ -201,4 +201,107 @@ describe("result spec validation", () => {
 
     await expect(vault.balance("GUSER")).rejects.toThrow(SchemaValidationError);
   });
+
+  describe("submit/confirm: separated submission and confirmation outcomes (#1231)", () => {
+    it("submit reports only acceptance, never a decoded value", async () => {
+      const fetcher = mockFetch({ hash: "txhash", status: "PENDING" });
+      const client = new ContractClient({ network: "testnet", fetcher });
+
+      const result = await client.submit({
+        contractId: "CCONTRACT",
+        method: "deposit",
+        signedTransactionXdr: "SIGNED_XDR",
+        idempotencyKey: "deposit-1",
+      });
+
+      expect(result).toEqual({
+        hash: "txhash",
+        status: "PENDING",
+        idempotencyKey: "deposit-1",
+        errorResultXdr: null,
+      });
+      expect(result).not.toHaveProperty("decoded");
+      expect(result).not.toHaveProperty("compatibility");
+    });
+
+    it("submit normalizes an unrecognized status to ERROR, not PENDING", async () => {
+      const fetcher = mockFetch({ hash: "txhash", status: "SOMETHING_NEW" });
+      const client = new ContractClient({ network: "testnet", fetcher });
+
+      const result = await client.submit({
+        contractId: "CCONTRACT",
+        method: "deposit",
+        signedTransactionXdr: "SIGNED_XDR",
+      });
+
+      expect(result.status).toBe("ERROR");
+    });
+
+    it("confirm reports the decoded return value once the ledger confirms SUCCESS", async () => {
+      const fetcher = mockFetch({ status: "SUCCESS", retval: "ok" });
+      const client = new ContractClient({ network: "testnet", fetcher });
+
+      const result = await client.confirm("txhash", {
+        decoder: (v) => String(v),
+      });
+
+      expect(result.status).toBe("SUCCESS");
+      expect(result.hash).toBe("txhash");
+      expect(result.decoded).toBe("ok");
+      expect(result.compatibility.compatible).toBe(true);
+    });
+
+    it("confirm reports FAILED with no decoded value, not a crash", async () => {
+      const fetcher = mockFetch({ status: "FAILED" });
+      const client = new ContractClient({ network: "testnet", fetcher });
+
+      const result = await client.confirm("txhash");
+
+      expect(result.status).toBe("FAILED");
+      expect(result.decoded).toBeUndefined();
+    });
+
+    it("confirm reports NOT_FOUND for a transaction not yet included", async () => {
+      const fetcher = mockFetch({ status: "NOT_FOUND" });
+      const client = new ContractClient({ network: "testnet", fetcher });
+
+      const result = await client.confirm("txhash");
+
+      expect(result.status).toBe("NOT_FOUND");
+      expect(result.decoded).toBeUndefined();
+    });
+
+    it("the submit -> confirm hash is what later confirms SUCCESS, end to end", async () => {
+      let callCount = 0;
+      const fetcher = jest.fn().mockImplementation(async () => {
+        callCount++;
+        const body =
+          callCount === 1
+            ? { result: { hash: "txhash-1", status: "PENDING" } }
+            : { result: { status: "SUCCESS", retval: "done" } };
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: async () => body,
+        } as Response;
+      });
+      const client = new ContractClient({ network: "testnet", fetcher });
+
+      const submission = await client.submit({
+        contractId: "CCONTRACT",
+        method: "deposit",
+        signedTransactionXdr: "SIGNED_XDR",
+      });
+      expect(submission.status).toBe("PENDING");
+      expect(submission.hash).toBe("txhash-1");
+
+      const confirmation = await client.confirm<string>(submission.hash!, {
+        decoder: (v) => String(v),
+      });
+      expect(confirmation.status).toBe("SUCCESS");
+      expect(confirmation.hash).toBe("txhash-1");
+      expect(confirmation.decoded).toBe("done");
+    });
+  });
 });

@@ -3,6 +3,7 @@
  * Provides safer integration with backend services with retry logic, timeouts, and circuit breakers
  */
 
+import { randomUUID } from 'crypto';
 import { BackendClient, CommandError } from '../types';
 
 interface CircuitBreakerState {
@@ -49,10 +50,11 @@ export class SafeBackendClient implements BackendClient {
   async executeCommand<TInput, TOutput>(
     command: string,
     input: TInput,
-    userId: string
+    userId: string,
+    signal?: AbortSignal
   ): Promise<TOutput> {
     const endpoint = `${this.baseUrl}/commands/${command}`;
-    
+
     // Check circuit breaker
     if (this.isCircuitOpen(endpoint)) {
       throw new CommandError({
@@ -62,9 +64,21 @@ export class SafeBackendClient implements BackendClient {
       });
     }
 
+    // Generated once per call and reused on every retry attempt so the
+    // backend can de-duplicate side effects from a retried transient failure.
+    const idempotencyKey = randomUUID();
     let lastError: Error | null = null;
 
     for (let attempt = 0; attempt < this.retryConfig.maxAttempts; attempt++) {
+      if (signal?.aborted) {
+        throw new CommandError({
+          code: 'BACKEND_ERROR',
+          message: 'Command execution was cancelled',
+          recoverable: false,
+          details: { endpoint, cancelled: true },
+        });
+      }
+
       try {
         const result = await this.fetchWithTimeout<TOutput>(
           endpoint,
@@ -73,6 +87,7 @@ export class SafeBackendClient implements BackendClient {
             headers: {
               'Content-Type': 'application/json',
               'X-User-Id': userId,
+              'X-Idempotency-Key': idempotencyKey,
             },
             body: JSON.stringify(input),
           }
@@ -80,11 +95,11 @@ export class SafeBackendClient implements BackendClient {
 
         // Reset circuit breaker on success
         this.resetCircuitBreaker(endpoint);
-        
+
         return result;
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        
+
         // Don't retry on certain errors
         if (!this.shouldRetry(error)) {
           break;
@@ -94,6 +109,14 @@ export class SafeBackendClient implements BackendClient {
         if (attempt < this.retryConfig.maxAttempts - 1) {
           const delay = this.calculateDelay(attempt);
           await this.sleep(delay);
+          if (signal?.aborted) {
+            throw new CommandError({
+              code: 'BACKEND_ERROR',
+              message: 'Command execution was cancelled',
+              recoverable: false,
+              details: { endpoint, cancelled: true },
+            });
+          }
         }
       }
     }

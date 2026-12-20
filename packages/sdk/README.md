@@ -40,9 +40,13 @@ npm install @chen-pilot/sdk-core
 
 ## Requirements
 
-- **TypeScript** `>= 4.5.2` (declared as a `peerDependency`; CI compiles the
-  published declarations and a fixture consumer against that minimum —
-  see `node scripts/repo/check-ts-compat.mjs`)
+- **TypeScript** `>= 4.5.2` — optional. Declared as a `peerDependency` for
+  consumers who do author in TypeScript (CI compiles the published
+  declarations and a fixture consumer against that minimum — see
+  `node scripts/repo/check-ts-compat.mjs`), but `peerDependenciesMeta`
+  marks it optional: the published package is pre-compiled JavaScript
+  (`dist/index.js`), nothing under `src` imports `typescript` at runtime,
+  and a plain-JS consumer without it installed sees no unmet-peer warning.
 - Node.js 18+
 
 ## Quick Start
@@ -169,17 +173,28 @@ for (const approval of preview.approvalRequirements) {
 }
 ```
 
-Submit signed transactions with idempotency:
+Submit a signed transaction and confirm it separately. Submission (did the
+network accept the envelope?) and confirmation (did the ledger include it,
+and with what result?) are distinct states, and `submit`/`confirm` return
+distinct types for them -- unlike the legacy, deprecated `execute`, whose
+result type claims a decoded value even while `status` is still `PENDING`:
 
 ```typescript
-const execution = await client.execute({
+const submission = await client.submit({
   contractId: "CCONTRACT...",
   method: "withdraw",
   signedTransactionXdr: signedEnvelope,
   idempotencyKey: "withdraw:user-123:request-456",
 });
+console.log(submission.status, submission.hash); // e.g. "PENDING", "abcd..."
 
-console.log(execution.status, execution.hash);
+// Poll with your own backoff policy; NOT_FOUND means "not yet", not "never".
+const confirmation = await client.confirm(submission.hash!, {
+  decoder: (v) => String(v),
+});
+if (confirmation.status === "SUCCESS") {
+  console.log(confirmation.decoded);
+}
 ```
 
 ## Provider Types
@@ -322,6 +337,11 @@ structured `error.details`. Agent failures surface as `AgentRequestError` with
 a **registered** code (e.g. `AGENT_SESSION_EXPIRED`, `TRANSPORT_ERROR`,
 `RATE_LIMITED`) rather than ad-hoc `HTTP_<status>` strings; malformed agent
 responses surface as `AgentBadResponseError` with code `AGENT_BAD_RESPONSE`.
+Provider-layer failures from `HorizonClient` follow the same rule:
+`PROVIDER_UNAVAILABLE` (`recoverable: true`) for anything transient — a 5xx,
+a 429, a connection failure, or a deadline running out mid-retry — and
+`PROVIDER_REQUEST_ERROR` (`recoverable: false`) for a 4xx response other
+than 429, where retrying the same request will not help.
 
 ```typescript
 import {

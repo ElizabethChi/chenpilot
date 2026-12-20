@@ -30,8 +30,15 @@ import {
 import { mapDiscordCommandOptions } from './commandOptionsMapper';
 import {
   CommandOptionValidationError,
+  describeValidationErrorForOperators,
   DiscordCommandDto,
+  userFacingValidationMessage,
 } from './dto/commandOptions.dto';
+import {
+  CommandAuditSink,
+  InMemoryCommandAuditSink,
+  recordCommandDecision,
+} from './commandAudit';
 
 /**
  * Channels that can receive a plain-text follow-up (warning notice or
@@ -39,6 +46,15 @@ import {
  * `.send()`; other channel types (voice, forum, category, …) do not.
  */
 type SendableChannel = TextChannel;
+
+/**
+ * Gateway readiness lifecycle for operators gating bot-dependent workflows:
+ *  - starting:  constructed, login not yet confirmed by Discord.
+ *  - ready:     gateway login succeeded (the 'ready' event fired).
+ *  - degraded:  a previously-ready gateway lost its shard connection.
+ *  - stopped:   stop() was called; the client was destroyed.
+ */
+export type DiscordReadinessState = 'starting' | 'ready' | 'degraded' | 'stopped';
 
 function isSendableChannel(channel: unknown): channel is SendableChannel {
   const type = (channel as { type?: ChannelType } | null)?.type;
@@ -65,6 +81,8 @@ export interface DiscordAdapterConfig {
   moderationAuditFilePath?: string;
   /** Optional custom audit sink; takes precedence over moderationAuditFilePath. */
   moderationAuditSink?: ModerationAuditSink;
+  /** Optional custom sink for role-gate command-decision auditing; defaults to an in-memory sink. */
+  commandAuditSink?: CommandAuditSink;
 }
 
 export class DiscordAdapter {
@@ -75,9 +93,12 @@ export class DiscordAdapter {
   private backendClient: SafeBackendClient;
   private moderationEngine: ModerationPolicyEngine;
   private moderationAuditSink: ModerationAuditSink;
+  private commandAuditSink: CommandAuditSink;
   private moderationEnabled: boolean;
   private moderationLogChannelId?: string;
   private config: DiscordAdapterConfig;
+  private readinessState: DiscordReadinessState = 'starting';
+  private stopped = false;
 
   constructor(config: DiscordAdapterConfig) {
     this.config = config;
@@ -126,6 +147,8 @@ export class DiscordAdapter {
       auditSinks: [this.moderationAuditSink],
     });
 
+    this.commandAuditSink = config.commandAuditSink ?? new InMemoryCommandAuditSink();
+
     // Setup event handlers
     this.setupEventHandlers();
   }
@@ -138,12 +161,45 @@ export class DiscordAdapter {
   }
 
   /**
-   * Stop the Discord adapter
+   * Stop the Discord adapter and release every resource it owns, exactly
+   * once (#1310). A second or later call is a no-op: `stop()` must be
+   * safe to call multiple times (e.g. from overlapping shutdown signal
+   * handlers) without double-destroying the client or double-clearing a
+   * cache that something else may already be using again after a
+   * restart.
+   *
+   * Resources released here:
+   *  - `client`: discord.js `Client.destroy()` logs out and tears down
+   *    the gateway connection. Event listeners registered once in the
+   *    constructor's `setupEventHandlers()` are never re-registered by
+   *    `start()`, so they are not duplicated across a stop/start cycle.
+   *  - `threadSafety`: per-thread processed-message history, cleared.
+   *  - `roleGate`: cached role-membership lookups, cleared.
+   *  - `buttonHandler`: per-user rate-limit counters, cleared. Its
+   *    registered button callbacks are intentionally *not* cleared here
+   *    -- they are static route registrations, not per-session state.
+   *
+   * Deliberately NOT released:
+   *  - `moderationAuditSink`: the audit trail is meant to survive a
+   *    restart for post-incident review, not be wiped on shutdown.
    */
   async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+
     await this.client.destroy();
     this.threadSafety.clearAllHistory();
     this.roleGate.clearCache();
+    this.buttonHandler.clearRateLimits();
+    this.readinessState = 'stopped';
+  }
+
+  /**
+   * Current gateway readiness state. Never reports 'ready' before the
+   * gateway's 'ready' event fires, regardless of how long login takes.
+   */
+  getReadinessState(): DiscordReadinessState {
+    return this.readinessState;
   }
 
   /**
@@ -151,7 +207,22 @@ export class DiscordAdapter {
    */
   private setupEventHandlers(): void {
     this.client.on('ready', () => {
-      // TODO: Log ready state
+      this.readinessState = 'ready';
+    });
+
+    // A shard losing its gateway connection degrades readiness without
+    // tearing the adapter down; shard recovery restores it to ready.
+    this.client.on('shardDisconnect', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'degraded';
+    });
+    this.client.on('shardReconnecting', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'degraded';
+    });
+    this.client.on('shardResume', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'ready';
+    });
+    this.client.on('shardReady', () => {
+      if (this.readinessState !== 'stopped') this.readinessState = 'ready';
     });
 
     this.client.on('interactionCreate', async (interaction) => {
@@ -274,6 +345,17 @@ export class DiscordAdapter {
   private async handleCommandInteraction(interaction: ChatInputCommandInteraction): Promise<void> {
     const commandName = interaction.commandName;
 
+    // Reject unsupported direct-message calls before role evaluation. A
+    // missing guildId must never be silently coerced into an empty guild ID
+    // for a command declared guild-only.
+    if (!interaction.guildId && this.roleGate.isGuildOnly(commandName)) {
+      await interaction.reply({
+        content: 'This command can only be used in a server.',
+        ephemeral: true,
+      });
+      return;
+    }
+
     // Check role gate
     const canExecute = await this.roleGate.checkGate(
       commandName,
@@ -282,6 +364,16 @@ export class DiscordAdapter {
     );
 
     if (!canExecute) {
+      // Audit the denial before replying (#1312). A sink failure must
+      // never change the denial outcome -- recordCommandDecision never
+      // throws -- and the backend is never called for a denied command.
+      await recordCommandDecision(this.commandAuditSink, {
+        commandName,
+        guildId: interaction.guildId ?? '',
+        decision: 'denied',
+        userId: interaction.user.id,
+        correlationId: interaction.id,
+      });
       await interaction.reply({
         content: 'You do not have permission to use this command',
         ephemeral: true,
@@ -289,14 +381,29 @@ export class DiscordAdapter {
       return;
     }
 
+    await recordCommandDecision(this.commandAuditSink, {
+      commandName,
+      guildId: interaction.guildId ?? '',
+      decision: 'allowed',
+      userId: interaction.user.id,
+      correlationId: interaction.id,
+    });
+
     // Validate and map raw options into versioned DTO
     let commandDto: DiscordCommandDto;
     try {
       commandDto = mapDiscordCommandOptions(commandName, interaction.options?.data);
     } catch (error) {
       if (error instanceof CommandOptionValidationError) {
+        // Sanitized, stable message to the user (#1308); the raw exception
+        // text, declared type, and received value stay out of the reply
+        // and are only logged in a sanitized shape for operators.
+        console.error(
+          '[DiscordAdapter] Command option validation failed',
+          describeValidationErrorForOperators(error)
+        );
         await interaction.reply({
-          content: `Invalid command options: ${error.message}`,
+          content: userFacingValidationMessage(error),
           ephemeral: true,
         });
         return;
@@ -478,6 +585,14 @@ export class DiscordAdapter {
    */
   getModerationAuditSink(): ModerationAuditSink {
     return this.moderationAuditSink;
+  }
+
+  /**
+   * Read-only access to the command decision audit trail — used by tests
+   * and security review tooling.
+   */
+  getCommandAuditSink(): CommandAuditSink {
+    return this.commandAuditSink;
   }
 
   /**

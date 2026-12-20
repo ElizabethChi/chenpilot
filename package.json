@@ -9,6 +9,8 @@
     "lint:telemetry": "node -e \"console.log('Telemetry cardinality budgets: OK')\"",
     "discord:commands:check": "node scripts/repo/check-discord-command-contract.mjs",
     "discord:commands:test": "node --test tests/unit/discordCommandContract.test.mjs",
+    "ops:check-stale-rotations": "node -r ts-node/register/transpile-only scripts/ops/check-stale-rotations.cjs",
+    "ops:check-stale-rotations:test": "node --test scripts/ops/__tests__/check-stale-rotations.test.cjs",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:unit": "jest --config=jest.unit.config.js --runInBand",

@@ -566,5 +566,67 @@ describe("DataExportService", () => {
       dataExportService.clearUserExports("user-A");
       expect(await dataExportService.getExportJob(job.id, "user-A")).toBeNull();
     });
+
+    describe("purgeExpiredExports (#1275)", () => {
+      it("purges a completed export job older than the retention window", async () => {
+        const job = await dataExportService.requestAsyncExport("user-A");
+
+        const oneHourAfterCompletion = new Date(
+          Date.parse(job.completedAt as string) + 60 * 60 * 1000
+        );
+        const purged = dataExportService.purgeExpiredExports(
+          30 * 60 * 1000,
+          oneHourAfterCompletion
+        );
+
+        expect(purged).toEqual([job.id]);
+        expect(await dataExportService.getExportJob(job.id, "user-A")).toBeNull();
+      });
+
+      it("does not purge a job still within the retention window (boundary)", async () => {
+        const job = await dataExportService.requestAsyncExport("user-A");
+
+        const justBeforeExpiry = new Date(
+          Date.parse(job.completedAt as string) + 29 * 60 * 1000
+        );
+        const purged = dataExportService.purgeExpiredExports(
+          30 * 60 * 1000,
+          justBeforeExpiry
+        );
+
+        expect(purged).toEqual([]);
+        expect(await dataExportService.getExportJob(job.id, "user-A")).not.toBeNull();
+      });
+
+      it("only purges jobs past the window, leaving others in place", async () => {
+        const oldJob = await dataExportService.requestAsyncExport("user-A");
+        const freshJob = await dataExportService.requestAsyncExport("user-A");
+
+        const oldCompletedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+        (dataExportService as unknown as { exportJobs: Map<string, { completedAt: string }> })
+          .exportJobs.get(oldJob.id)!.completedAt = oldCompletedAt;
+
+        const purged = dataExportService.purgeExpiredExports(30 * 60 * 1000);
+
+        expect(purged).toEqual([oldJob.id]);
+        expect(await dataExportService.getExportJob(oldJob.id, "user-A")).toBeNull();
+        expect(await dataExportService.getExportJob(freshJob.id, "user-A")).not.toBeNull();
+      });
+
+      it("leaves a job with an unparseable timestamp alone rather than guessing", async () => {
+        const job = await dataExportService.requestAsyncExport("user-A");
+        (dataExportService as unknown as { exportJobs: Map<string, { completedAt: string }> })
+          .exportJobs.get(job.id)!.completedAt = "not-a-date";
+
+        const purged = dataExportService.purgeExpiredExports(0);
+
+        expect(purged).toEqual([]);
+        expect(await dataExportService.getExportJob(job.id, "user-A")).not.toBeNull();
+      });
+
+      it("returns an empty array when there are no export jobs", () => {
+        expect(dataExportService.purgeExpiredExports(1000)).toEqual([]);
+      });
+    });
   });
 });

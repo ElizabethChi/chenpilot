@@ -84,6 +84,10 @@ export enum AuditAction {
   // Bot session revocation
   BOT_SESSIONS_REVOKED = "bot_sessions_revoked",
 
+  // Per-guild configuration
+  GUILD_CONFIG_EXPORTED = "guild_config_exported",
+  GUILD_CONFIG_DELETED = "guild_config_deleted",
+
   // Wallet ownership challenges
   WALLET_CHALLENGE_ISSUED = "wallet_challenge_issued",
   WALLET_CHALLENGE_VERIFIED = "wallet_challenge_verified",
