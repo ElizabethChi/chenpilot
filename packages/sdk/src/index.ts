@@ -98,6 +98,9 @@ export {
   ResultSpec,
   validateResultSpec,
   ContractResult,
+  SubmissionResult,
+  ConfirmationResult,
+  ConfirmOptions,
 } from "./contractClient";
 export * from "./advancedOps";
 export * from "./signerSession";

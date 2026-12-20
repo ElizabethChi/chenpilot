@@ -198,6 +198,24 @@ export const SDK_ERROR_DEFINITIONS = [
     message: "Insufficient funds",
     description: "The source account lacks the funds to execute.",
   },
+  {
+    code: "PROVIDER_UNAVAILABLE",
+    module: M.CORE,
+    category: C.TRANSPORT,
+    recoverable: true,
+    message: "Provider unavailable",
+    description:
+      "A backing provider (Horizon, RPC, etc.) failed transiently -- a 5xx, a 429, a connection failure, or a deadline exhausted mid-retry. Safe to retry later.",
+  },
+  {
+    code: "PROVIDER_REQUEST_ERROR",
+    module: M.CORE,
+    category: C.EXECUTION,
+    recoverable: false,
+    message: "Provider rejected the request",
+    description:
+      "A provider returned a 4xx (other than 429): the request itself is the problem, not the provider's availability. Retrying unchanged will not help.",
+  },
 
   // ── Agent client ────────────────────────────────────────────────────────────
   {

@@ -1,4 +1,5 @@
 import { HorizonClient, AccountOffer } from "../horizonClient";
+import { isSdkError, isRecoverableError } from "../errors";
 
 // Mock fetch function
 const createMockFetch = (responses: Map<string, unknown>) => {
@@ -790,6 +791,106 @@ describe("HorizonClient", () => {
 
       // Should only try once (no retries for 404)
       expect(attemptCount).toBe(1);
+    });
+  });
+
+  describe("retryability metadata on typed provider errors (#1232)", () => {
+    it("marks an error thrown after exhausting 5xx retries as recoverable", async () => {
+      const client = new HorizonClient({
+        retry: { maxAttempts: 2, initialDelayMs: 1, maxDelayMs: 5, backoffMultiplier: 1 },
+        fetchFn: async () => ({
+          ok: false,
+          status: 503,
+          json: async () => ({}),
+          text: async () => "Service Unavailable",
+        }),
+      });
+
+      let caught: unknown;
+      try {
+        await client.getAccountOffers(
+          "GBBD47UZQ5PL46VYUWWK7VJT3BNNNL2DJNQB6JQ4YQQB7O2KH6F6PQ5J"
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isSdkError(caught)).toBe(true);
+      expect(isRecoverableError(caught)).toBe(true);
+      expect((caught as { code: string }).code).toBe("PROVIDER_UNAVAILABLE");
+      expect((caught as { details?: { httpStatus?: number } }).details?.httpStatus).toBe(
+        503
+      );
+    });
+
+    it("marks an error thrown after exhausting 429 retries as recoverable", async () => {
+      const client = new HorizonClient({
+        retry: { maxAttempts: 2, initialDelayMs: 1, maxDelayMs: 5, backoffMultiplier: 1 },
+        fetchFn: async () => ({
+          ok: false,
+          status: 429,
+          json: async () => ({}),
+          text: async () => "Too Many Requests",
+        }),
+      });
+
+      let caught: unknown;
+      try {
+        await client.getAccountOffers(
+          "GBBD47UZQ5PL46VYUWWK7VJT3BNNNL2DJNQB6JQ4YQQB7O2KH6F6PQ5J"
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isRecoverableError(caught)).toBe(true);
+    });
+
+    it("marks a 4xx (non-429) error as not recoverable", async () => {
+      const client = new HorizonClient({
+        retry: { maxAttempts: 3, initialDelayMs: 1, maxDelayMs: 5, backoffMultiplier: 1 },
+        fetchFn: async () => ({
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+          text: async () => "Not Found",
+        }),
+      });
+
+      let caught: unknown;
+      try {
+        await client.getAccountOffers(
+          "GBBD47UZQ5PL46VYUWWK7VJT3BNNNL2DJNQB6JQ4YQQB7O2KH6F6PQ5J"
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isSdkError(caught)).toBe(true);
+      expect(isRecoverableError(caught)).toBe(false);
+      expect((caught as { code: string }).code).toBe("PROVIDER_REQUEST_ERROR");
+    });
+
+    it("marks a raw fetch-layer failure (connection error) as recoverable once retries are exhausted", async () => {
+      const client = new HorizonClient({
+        retry: { maxAttempts: 2, initialDelayMs: 1, maxDelayMs: 5, backoffMultiplier: 1 },
+        fetchFn: async () => {
+          throw new TypeError("fetch failed: ECONNREFUSED");
+        },
+      });
+
+      let caught: unknown;
+      try {
+        await client.getAccountOffers(
+          "GBBD47UZQ5PL46VYUWWK7VJT3BNNNL2DJNQB6JQ4YQQB7O2KH6F6PQ5J"
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isSdkError(caught)).toBe(true);
+      expect(isRecoverableError(caught)).toBe(true);
+      expect((caught as { code: string }).code).toBe("PROVIDER_UNAVAILABLE");
     });
   });
 
