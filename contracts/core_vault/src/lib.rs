@@ -45,6 +45,15 @@ const FORCE_EXIT_TTL_LEDGERS: u32 = 360_000;
 // TTL for deposit records: ~7 days (persistent, but with TTL extension for active accounts)
 const DEPOSIT_TTL_LEDGERS: u32 = 1_209_600;
 
+// Instance storage (Admin, VaultToken, UnifiedAuth, BackendOnline, UpgradeMode)
+// backs the contract's own callability: if it is ever allowed to expire and
+// be archived, the contract cannot be invoked at all until an operator
+// restores its footprint. `initialize` extends it on creation so a freshly
+// deployed vault starts with a long runway; operators should still monitor
+// and restore instance storage proactively for a long-dormant deployment
+// rather than relying on this bump alone (#1253).
+const INSTANCE_TTL_LEDGERS: u32 = 1_209_600;
+
 // ─── Events ─────────────────────────────────────────────────────────────────────
 
 const EVT_INIT: Symbol = symbol_short!("init");
@@ -247,6 +256,7 @@ impl CoreVaultContract {
         }
         env.storage().instance().set(&DataKey::BackendOnline, &true);
         env.storage().instance().set(&DataKey::UpgradeMode, &false);
+        env.storage().instance().extend_ttl(100, INSTANCE_TTL_LEDGERS);
         env.events().publish(
             (EVT_INIT,),
             admin.clone(),

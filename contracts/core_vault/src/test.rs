@@ -1,7 +1,10 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::{Address as _, Ledger, LedgerInfo}, Env, Address, BytesN};
+use soroban_sdk::{
+    testutils::{storage::Instance as _, Address as _, Ledger, LedgerInfo},
+    Address, BytesN, Env,
+};
 use soroban_sdk::token::{Client as TokenClient, StellarAssetClient};
 
 fn setup(env: &Env) -> (Address, Address, CoreVaultContractClient) {
@@ -75,6 +78,43 @@ fn test_double_init() {
     let (admin, vault_token, client) = setup(&env);
     let unified_auth = Address::generate(&env);
     client.init(&admin, &vault_token, &unified_auth);
+}
+
+#[test]
+#[should_panic(expected = "already initialized")]
+fn test_double_init_rejected_after_long_dormancy() {
+    // #1253: a contract that has gone unused for a very long time must not
+    // allow reinitialization once it is invoked again -- storage expiry is
+    // not a second initialization path.
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, vault_token, client) = setup(&env);
+
+    // Advance the ledger sequence far beyond any realistic dormancy period
+    // (and well past core_vault's own TTL constants) before the contract is
+    // invoked again.
+    env.ledger().set(LedgerInfo {
+        sequence_number: env.ledger().sequence() + 10_000_000,
+        ..env.ledger().get()
+    });
+
+    let unified_auth = Address::generate(&env);
+    client.init(&admin, &vault_token, &unified_auth);
+}
+
+#[test]
+fn test_init_extends_instance_ttl() {
+    // #1253: initialize should extend the instance's own TTL so the
+    // contract does not silently drift toward storage expiry immediately
+    // after deployment.
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _token, client) = setup(&env);
+
+    env.as_contract(&client.address, || {
+        let ttl = env.storage().instance().get_ttl();
+        assert!(ttl >= INSTANCE_TTL_LEDGERS - 100);
+    });
 }
 
 // ── Withdrawal tests ────────────────────────────────────────────────────────────
