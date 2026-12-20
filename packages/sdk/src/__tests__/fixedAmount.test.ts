@@ -3,6 +3,7 @@ import {
   parseScaledAmount,
   serializeScaledAmount,
   sumAmounts,
+  roundForDisplay,
 } from "../fixedAmount";
 
 describe("SDK fixedAmount (#622)", () => {
@@ -157,6 +158,78 @@ describe("SDK fixedAmount (#622)", () => {
       expect(() => {
         builder.addPayment("GDEST", "0.0000001");
       }).not.toThrow();
+    });
+  });
+
+  describe("roundForDisplay (#1238)", () => {
+    it("passes an exact amount through unchanged when nothing is dropped", () => {
+      const units = parseScaledAmount("1.2345678", 7);
+      expect(roundForDisplay(units, 7, 7)).toBe("1.2345678");
+      expect(roundForDisplay(units, 7, 9)).toBe("1.2345678");
+    });
+
+    it("truncates toward zero under 'truncate', for both signs", () => {
+      const units = parseScaledAmount("1.2399999", 7);
+      expect(roundForDisplay(units, 7, 2, "truncate")).toBe("1.23");
+      const negUnits = parseScaledAmount("-1.2399999", 7);
+      expect(roundForDisplay(negUnits, 7, 2, "truncate")).toBe("-1.23");
+    });
+
+    it("rounds the common case up past the midpoint under every mode", () => {
+      const units = parseScaledAmount("1.236", 3);
+      expect(roundForDisplay(units, 3, 2, "halfAwayFromZero")).toBe("1.24");
+      expect(roundForDisplay(units, 3, 2, "halfEven")).toBe("1.24");
+    });
+
+    it("rounds exactly halfway away from zero under 'halfAwayFromZero', for both signs", () => {
+      const units = parseScaledAmount("1.25", 2);
+      expect(roundForDisplay(units, 2, 1, "halfAwayFromZero")).toBe("1.3");
+      const negUnits = parseScaledAmount("-1.25", 2);
+      expect(roundForDisplay(negUnits, 2, 1, "halfAwayFromZero")).toBe("-1.3");
+    });
+
+    it("rounds exactly halfway to even under 'halfEven'", () => {
+      // 1.25 -> kept digit 2 is even, stays 1.2; 1.35 -> kept digit 3 is odd, rounds to 1.4.
+      expect(
+        roundForDisplay(parseScaledAmount("1.25", 2), 2, 1, "halfEven")
+      ).toBe("1.2");
+      expect(
+        roundForDisplay(parseScaledAmount("1.35", 2), 2, 1, "halfEven")
+      ).toBe("1.4");
+    });
+
+    it("defaults to 'halfAwayFromZero' when no mode is given", () => {
+      expect(roundForDisplay(parseScaledAmount("1.25", 2), 2, 1)).toBe("1.3");
+    });
+
+    it("carries a rounded-up remainder into the integer part", () => {
+      expect(roundForDisplay(parseScaledAmount("1.999", 3), 3, 2)).toBe("2");
+    });
+
+    it("rejects an out-of-range decimals or displayDecimals argument", () => {
+      expect(() => roundForDisplay(1n, -1, 0)).toThrow();
+      expect(() => roundForDisplay(1n, 19, 0)).toThrow();
+      expect(() => roundForDisplay(1n, 7, -1)).toThrow();
+    });
+
+    it("never produces a different output for the same input across repeated calls", () => {
+      fc.assert(
+        fc.property(
+          fc.bigInt({ min: -(10n ** 15n), max: 10n ** 15n }),
+          fc.integer({ min: 0, max: 18 }),
+          fc.integer({ min: 0, max: 18 }),
+          fc.constantFrom<"halfAwayFromZero" | "halfEven" | "truncate">(
+            "halfAwayFromZero",
+            "halfEven",
+            "truncate"
+          ),
+          (units, decimals, displayDecimals, mode) => {
+            const first = roundForDisplay(units, decimals, displayDecimals, mode);
+            const second = roundForDisplay(units, decimals, displayDecimals, mode);
+            expect(first).toBe(second);
+          }
+        )
+      );
     });
   });
 });
