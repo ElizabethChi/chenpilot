@@ -3,6 +3,7 @@ import {
   WorkflowResult,
   WorkflowState,
 } from "./services/workflowService";
+import { parseStrictBoundedInteger } from "./strictInput";
 
 export interface MultisigConfig {
   threshold: number;
@@ -85,18 +86,19 @@ export class MultisigWizard implements Workflow {
   }
 
   /**
-   * Step 1: Ask for threshold
+   * Step 1: Ask for threshold. Parsed strictly (#1316): no fractions,
+   * no signs, no trailing text, and no unsafe numeric magnitude.
    */
   private handleStep1(state: WorkflowState, input: string): WorkflowResult {
-    const threshold = parseInt(input);
+    const threshold = parseStrictBoundedInteger(
+      input,
+      this.MIN_THRESHOLD,
+      this.MAX_THRESHOLD
+    );
 
-    if (
-      isNaN(threshold) ||
-      threshold < this.MIN_THRESHOLD ||
-      threshold > this.MAX_THRESHOLD
-    ) {
+    if (threshold === null) {
       return {
-        message: `⚠️ Invalid threshold. Please enter a number between ${this.MIN_THRESHOLD} and ${this.MAX_THRESHOLD}.`,
+        message: `⚠️ Invalid threshold. Please enter a whole number between ${this.MIN_THRESHOLD} and ${this.MAX_THRESHOLD}.`,
       };
     }
 
@@ -111,14 +113,14 @@ export class MultisigWizard implements Workflow {
   }
 
   /**
-   * Step 2: Ask for number of signers
+   * Step 2: Ask for number of signers. Parsed strictly (#1316).
    */
   private handleStep2(state: WorkflowState, input: string): WorkflowResult {
-    const numSigners = parseInt(input);
+    const numSigners = parseStrictBoundedInteger(input, 1, this.MAX_SIGNERS);
 
-    if (isNaN(numSigners) || numSigners < 1 || numSigners > this.MAX_SIGNERS) {
+    if (numSigners === null) {
       return {
-        message: `⚠️ Invalid number of signers. Please enter a number between 1 and ${this.MAX_SIGNERS}.`,
+        message: `⚠️ Invalid number of signers. Please enter a whole number between 1 and ${this.MAX_SIGNERS}.`,
       };
     }
 
@@ -212,7 +214,7 @@ export class MultisigWizard implements Workflow {
   }
 
   /**
-   * Step 4: Configure signer weights
+   * Step 4: Configure signer weights. Parsed strictly (#1316).
    */
   private handleStep4(state: WorkflowState, input: string): WorkflowResult {
     const signers = state.data.signers as Array<{
@@ -249,25 +251,22 @@ export class MultisigWizard implements Workflow {
       };
     }
 
-    const signerIndex = parseInt(parts[0]) - 1;
-    const weight = parseInt(parts[1]);
+    const signerNumber = parseStrictBoundedInteger(parts[0], 1, signers.length);
+    const weight = parseStrictBoundedInteger(parts[1], 1, this.MAX_THRESHOLD);
 
-    if (
-      isNaN(signerIndex) ||
-      signerIndex < 0 ||
-      signerIndex >= signers.length
-    ) {
+    if (signerNumber === null) {
       return {
-        message: `⚠️ Invalid signer number. Please enter a number between 1 and ${signers.length}.`,
+        message: `⚠️ Invalid signer number. Please enter a whole number between 1 and ${signers.length}.`,
       };
     }
 
-    if (isNaN(weight) || weight < 1 || weight > this.MAX_THRESHOLD) {
+    if (weight === null) {
       return {
-        message: `⚠️ Invalid weight. Please enter a number between 1 and ${this.MAX_THRESHOLD}.`,
+        message: `⚠️ Invalid weight. Please enter a whole number between 1 and ${this.MAX_THRESHOLD}.`,
       };
     }
 
+    const signerIndex = signerNumber - 1;
     signers[signerIndex].weight = weight;
 
     const weightList = signers
