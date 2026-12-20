@@ -1,13 +1,11 @@
-Consolidate duplicate config files: commitlint.config.js vs .ts, hardhat.config.js vs .ts, eslint.config.mjs vs .mts
+#1320 [SDK] Propagate asset invalidation to the remote cache
 Repo Avatar
 gear5labs/chenpilot
-The repo root has both a .js and .ts version of commitlint.config, hardhat.config, and eslint.config. Having both is confusing for contributors (which one is actually loaded?) and risks the two files drifting out of sync silently.
+Problem
+AssetCache invalidates local entries but leaves the remote invalidation TODO in place, allowing stale remote data to be reloaded.
 
-Proposed Work
-
-Determine which file is actually loaded by each tool (Node config resolution order)
-Delete the unused duplicate, or clearly document why both exist (e.g., one is for a legacy toolchain)
-Acceptance Criteria
-
- Duplicate config pairs resolved to a single source of truth each
- CONTRIBUTING.md notes the config file convention going forward
+Acceptance criteria
+Invalidate one data-type key and all asset keys consistently across configured cache layers.
+Test partial provider failure and ensure the result reports or records incomplete invalidation.
+Add focused automated tests for success, failure, and boundary conditions.
+Update the owning documentation when behavior or configuration changes.

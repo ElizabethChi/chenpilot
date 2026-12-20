@@ -184,7 +184,24 @@ export interface CacheConfig {
     host: string;
     port: number;
     ttl: number;
-    protocol?: 'redis' | 'memcached';
+    protocol?: 'http' | 'https' | 'redis' | 'memcached';
+    timeoutMs?: number;
+    fetcher?: typeof fetch;
+    provider?: {
+      get(key: string): Promise<unknown | null>;
+      set(key: string, entry: any, ttl?: number): Promise<void>;
+      delete(key: string): Promise<void>;
+      clear(): Promise<void>;
+      size?: () => number | Promise<number>;
+    };
+    client?: {
+      get(key: string): Promise<unknown | null>;
+      set(key: string, entry: any, ttl?: number): Promise<void>;
+      delete(key: string): Promise<void>;
+      clear(): Promise<void>;
+      size?: () => number | Promise<number>;
+    };
+    
   };
 }
 

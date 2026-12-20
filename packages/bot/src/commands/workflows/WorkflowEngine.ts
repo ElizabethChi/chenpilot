@@ -11,6 +11,7 @@ import {
   CommandError,
   ErrorCode,
 } from '../types.js';
+import { safeErrorMessage } from '../../observability/redaction';
 
 export interface WorkflowInstance<TState> {
   id: string;
@@ -120,7 +121,7 @@ export class WorkflowEngine {
     } catch (error) {
       const commandError: CommandError = {
         code: 'WORKFLOW_ERROR',
-        message: error instanceof Error ? error.message : String(error),
+        message: safeErrorMessage(error),
         recoverable: true,
       };
 

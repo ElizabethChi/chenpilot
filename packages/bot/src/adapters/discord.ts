@@ -16,6 +16,7 @@ import {
   formatPortfolioPage,
   InvalidPortfolioPageError,
 } from '../commands/portfolioPagination';
+import { redactForLog, safeErrorMessage } from '../observability/redaction';
 
 const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:3000';
 const HORIZON_URL = process.env.HORIZON_URL || 'https://horizon.stellar.org';
@@ -212,7 +213,7 @@ export class DiscordAdapter {
       });
       console.log(`✅ Deployed ${slashCommandDefinitions.length} slash commands.`);
     } catch (error) {
-      console.error("❌ Failed to deploy slash commands:", error);
+      console.error("❌ Failed to deploy slash commands:", redactForLog(error));
     }
   }
 
@@ -272,7 +273,7 @@ export class DiscordAdapter {
           console.log(`👤 Member ${member.user.tag} joined (No invite matched)`);
         }
       } catch (error) {
-        console.error("Error tracking referral:", error);
+        console.error("Error tracking referral:", redactForLog(error));
       }
     });
 
@@ -295,7 +296,7 @@ export class DiscordAdapter {
         try {
           await this.sendWelcomeMessage(member);
         } catch (error) {
-          console.error("❌ Error sending welcome message:", error);
+          console.error("❌ Error sending welcome message:", redactForLog(error));
         }
       });
     });
@@ -320,7 +321,7 @@ export class DiscordAdapter {
             await interaction.reply(message);
           }
         } catch (error) {
-          console.error("Sponsor command error:", error);
+          console.error("Sponsor command error:", redactForLog(error));
           await message.reply(
             "❌ Could not reach the sponsorship service. Please try again later."
           );
@@ -369,7 +370,7 @@ export class DiscordAdapter {
           
           await message.reply(response);
         } catch (error) {
-          console.error('Error handling button interaction:', error);
+          console.error('Error handling button interaction:', redactForLog(error));
           if (!interaction.replied && !interaction.deferred) {
             await interaction.reply('❌ An error occurred while processing your button click.');
           }
@@ -397,7 +398,7 @@ export class DiscordAdapter {
               await message.reply(response);
             }
           } catch (error) {
-            console.error("Passive AI recognition error:", error);
+            console.error("Passive AI recognition error:", redactForLog(error));
           }
         }
       }
@@ -551,7 +552,7 @@ export class DiscordAdapter {
                       `👋 Hello ${message.author.username}! I've started this thread to keep our conversation organized. How can I help you with Stellar DeFi today?`
                     );
                   } catch (error) {
-                    console.error("Error creating thread:", error);
+                    console.error("Error creating thread:", redactForLog(error));
                     await message.reply(
                       "❌ I couldn't start a thread. Please make sure I have the 'Create Public Threads' permission."
                     );
@@ -588,7 +589,7 @@ export class DiscordAdapter {
               await message.reply(formatAiHelpMessage(aiResponse, "markdown"));
             } catch (error) {
               // Fallback to keyword search if AI fails
-              console.error("AI help failed, falling back to keyword search:", error);
+              console.error("AI help failed, falling back to keyword search:", redactForLog(error));
               const results = searchFeatures(query);
               await message.reply(formatHelpMessage(results, true, "markdown"));
             }
@@ -651,7 +652,7 @@ export class DiscordAdapter {
                     });
                   }
                 } catch (error) {
-                  console.error("Sponsor command error:", error);
+                  console.error("Sponsor command error:", redactForLog(error));
                   await message.reply(
                     "❌ Could not reach the sponsorship service. Please try again later."
                   );
@@ -707,7 +708,7 @@ export class DiscordAdapter {
                   });
                 } catch (error) {
                   await message.reply(
-                    `❌ Error: ${error instanceof Error ? error.message : String(error)}`
+                    `❌ ${safeErrorMessage(error)}`
                   );
                 }
               }
@@ -770,7 +771,7 @@ export class DiscordAdapter {
                   await message.reply(reply);
                 } catch (error) {
                   await message.reply(
-                    `❌ Verification error: ${error instanceof Error ? error.message : String(error)}`
+                    `❌ ${safeErrorMessage(error)}`
                   );
                 }
               }
@@ -869,7 +870,7 @@ export class DiscordAdapter {
               );
             } catch (error) {
               if (error instanceof InvalidPortfolioPageError) {
-                return message.reply(`❌ ${error.message}`);
+                return message.reply(`❌ ${safeErrorMessage(error)}`);
               }
               return message.reply(
                 `❌ Could not fetch portfolio. Make sure your account is registered.`
@@ -894,7 +895,7 @@ export class DiscordAdapter {
               });
             } catch (error) {
               await message.reply(
-                `❌ Error: ${error instanceof Error ? error.message : String(error)}`
+                `❌ ${safeErrorMessage(error)}`
               );
             }
           })();
@@ -965,7 +966,7 @@ export class DiscordAdapter {
                 await message.reply(`❌ Swap failed: ${(result as any).message || 'Unknown error'}`);
               }
             } catch (error) {
-              console.error('Swap command error:', error);
+              console.error('Swap command error:', redactForLog(error));
               await message.reply('❌ Could not complete the swap. Please try again later.');
             }
           })();
@@ -1240,7 +1241,7 @@ export class DiscordAdapter {
             });
 
           } catch (error) {
-            console.error('Price chart generation error:', error);
+            console.error('Price chart generation error:', redactForLog(error));
             await message.reply(`❌ Could not generate price chart for **${assetCode}**. The asset may not be supported or the API is unavailable.`);
           }
         })();
@@ -1270,7 +1271,7 @@ export class DiscordAdapter {
       }
       return null;
     } catch (error) {
-      console.error("Error calling asset recognition API:", error);
+      console.error("Error calling asset recognition API:", redactForLog(error));
       return null;
     }
   }
@@ -1657,7 +1658,7 @@ export class DiscordAdapter {
             });
           } catch (error) {
             await interaction.editReply(
-              `❌ Error: ${error instanceof Error ? error.message : String(error)}`
+              `❌ ${safeErrorMessage(error)}`
             );
           }
           return;
@@ -1700,7 +1701,7 @@ export class DiscordAdapter {
             await interaction.editReply(reply);
           } catch (error) {
             await interaction.editReply(
-              `❌ Verification error: ${error instanceof Error ? error.message : String(error)}`
+              `❌ ${safeErrorMessage(error)}`
             );
           }
           return;
@@ -1832,7 +1833,7 @@ export class DiscordAdapter {
             );
           } catch (error) {
             if (error instanceof InvalidPortfolioPageError) {
-              await interaction.editReply(`❌ ${error.message}`);
+              await interaction.editReply(`❌ ${safeErrorMessage(error)}`);
               return;
             }
             await interaction.editReply(

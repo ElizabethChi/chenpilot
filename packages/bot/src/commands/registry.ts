@@ -16,6 +16,7 @@ import type {
   CommandRegistryOptions,
 } from "./types";
 import { propagateBotCommand } from "../observability/botContext";
+import { redactForLog, safeErrorMessage } from "../observability/redaction";
 import {
   dmOnlyGuard,
   roleGuard,
@@ -129,9 +130,13 @@ export class CommandRegistry {
       await ctx.reply(reply.text);
     } catch (err) {
       success = false;
-      errorMsg = err instanceof Error ? err.message : String(err);
-      replyText = `❌ An error occurred: ${errorMsg}`;
-      console.error(`[CommandRegistry] Error executing command "${ctx.command}":`, err);
+      const safeMessage = safeErrorMessage(err);
+      errorMsg = safeMessage;
+      replyText = `❌ ${safeMessage}`;
+      console.error(
+        `[CommandRegistry] Error executing command "${ctx.command}":`,
+        { error: redactForLog(err), errorClass: err instanceof Error ? err.name : "UnknownError" }
+      );
       await ctx.reply(replyText);
     }
 

@@ -8,6 +8,7 @@ import {
   InteractionResult,
 } from './types';
 import { parseComponentId } from '../../componentId';
+import { safeErrorMessage } from '../../../observability/redaction';
 
 type ButtonCallback = (interaction: DiscordInteraction, data: any) => Promise<InteractionResult<any>>;
 
@@ -111,7 +112,7 @@ export class ButtonHandler {
         success: false,
         error: {
           code: 'BACKEND_ERROR',
-          message: error instanceof Error ? error.message : String(error),
+          message: safeErrorMessage(error),
           recoverable: true,
         },
       };

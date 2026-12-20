@@ -96,7 +96,33 @@ class AssetCache {
 **Cache Layers**:
 - **L1 Memory Cache**: Fast in-memory cache (LRU eviction)
 - **L2 Persistent Cache**: Disk-based cache for persistence
-- **L3 Remote Cache**: Optional Redis/memcached for distributed systems
+- **L3 Remote Cache**: Optional HTTP cache service for distributed systems
+
+When `remote.enabled` is true, reads are performed after L1 and L2 misses.
+A valid, unexpired remote entry is promoted into memory and persistent
+caches. Remote misses, expired entries, malformed entries, and provider
+failures are handled as cache misses or errors without blocking the local
+cache tiers. The remote provider is configurable with `remote.provider`;
+otherwise the SDK uses an HTTP `GET`/`PUT`/`DELETE` service at
+`http[s]://<host>:<port>/cache/<key>`. Cache operations fail open: an
+unavailable or rejecting remote provider increments `stats.remote.errors`
+instead of rejecting asset lookups.
+
+When `set()` writes an entry, it first updates the memory and persistent
+tiers, then serializes and writes the entry to the configured remote tier
+using `remote.ttl` (with `0` supported as an immediate-expiration boundary).
+Serialization, HTTP, timeout, and provider failures are isolated from the
+successful local write: `set()` still leaves the memory/persistent result
+available and increments `stats.remote.errors`.
+
+Invalidation is applied to memory, persistent, and configured remote layers.
+`invalidate(asset, dataType)` deletes the specific key; `invalidate(asset)`
+deletes all supported data-type keys for that asset. Pattern invalidation
+clears matching local entries and clears the configured remote tier when
+remote caching is enabled. Invalidation reports `{ complete, memory,
+persistent, remote }`; provider failures are also recorded in
+`stats.remote.errors`, and one failed remote key does not stop invalidation
+of the remaining asset keys.
 
 ### 3. CacheInvalidator (Cache Invalidation Logic)
 

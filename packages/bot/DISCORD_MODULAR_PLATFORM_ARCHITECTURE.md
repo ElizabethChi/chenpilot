@@ -221,6 +221,15 @@ export interface DiscordCommandDto {
 - **Optional Values**: Missing or explicitly `null`/`undefined` optional options map to `null` with `isOptional: true`.
 - **Validation Errors**: Unsupported option types throw `CommandOptionValidationError` with code `UNSUPPORTED_OPTION_TYPE`; invalid values throw `INVALID_OPTION_VALUE`; malformed subcommand groups throw `MALFORMED_SUBCOMMAND_STRUCTURE`. The adapter intercepts these errors and responds with an ephemeral user notice.
 
+### Error and Secret Redaction
+
+Interaction and backend exceptions pass through the shared
+`observability/redaction` boundary before operator logging or user-facing
+replies. Raw exception objects, payloads, recipient/destination values,
+private keys, bearer tokens, and Stellar secret keys must not be emitted to
+Discord replies or console logs. The stable user-facing fallback is a generic
+error message, while logs retain only a redacted message and error class.
+
 ### Interaction Deferral & Response Window Lifecycle
 
 Discord enforces a 3-second initial response deadline for slash command interactions. Backend command execution can exceed this window due to network round-trips, transaction simulations, or service coordination, causing Discord to reject responses with `10062 Unknown interaction`.

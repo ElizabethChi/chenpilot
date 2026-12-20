@@ -10,6 +10,14 @@ import { CachePolicy, EvictionPolicy } from '../cache/CachePolicy';
 import { validateCacheConfig, RemoteCacheProtocol } from '../cache/CacheConfigValidation';
 import { Asset, AssetData } from './types';
 
+export interface RemoteCacheProvider {
+  get(key: string): Promise<unknown | null>;
+  set(key: string, entry: CacheEntry, ttl?: number): Promise<void>;
+  delete(key: string): Promise<void>;
+  clear(): Promise<void>;
+  size?: () => number | Promise<number>;
+}
+
 export interface CacheConfig {
   memory: {
     maxSize: number;
@@ -25,6 +33,10 @@ export interface CacheConfig {
     host: string;
     port: number;
     ttl: number;
+    timeoutMs?: number;
+    fetcher?: typeof fetch;
+    provider?: RemoteCacheProvider;
+    client?: RemoteCacheProvider;
     protocol?: RemoteCacheProtocol;
   };
 }
@@ -36,29 +48,31 @@ export interface CacheEntry {
   hits: number;
 }
 
+export interface CacheInvalidationResult {
+  complete: boolean;
+  memory: boolean;
+  persistent: boolean;
+  remote: boolean;
+}
+
 export class AssetCache {
   private memoryCache: MemoryCache;
   private persistentCache: PersistentCache | null;
   private cachePolicy: CachePolicy;
   private config: CacheConfig;
-
-  // Remote cache tier counters (#1322). There is no remote cache client
-  // implemented yet (see the `// TODO: Implement remote cache support`
-  // markers below), so these stay at their stable zero defaults whenever
-  // `config.remote` is absent or disabled. `remoteHits` and `remoteErrors`
-  // also stay at zero today even when `config.remote.enabled` is true,
-  // since a lookup can only ever reach a miss until a real remote client
-  // exists; they are tracked now so getStats()'s shape, and callers that
-  // already read it, do not need to change again once a real client lands.
   private remoteHits = 0;
   private remoteMisses = 0;
   private remoteErrors = 0;
+  private remoteSize = 0;
+  private remoteKeys = new Set<string>();
+  private remoteProvider: RemoteCacheProvider | null;
 
   constructor(config: CacheConfig) {
     validateCacheConfig(config);
     this.config = config;
     this.cachePolicy = new CachePolicy(EvictionPolicy.LRU);
     this.memoryCache = new MemoryCache(config.memory.maxSize, config.memory.ttl);
+    this.remoteProvider = this.createRemoteProvider();
     
     if (config.persistent.enabled) {
       this.persistentCache = new PersistentCache(config.persistent.path, config.persistent.ttl);
@@ -94,9 +108,36 @@ export class AssetCache {
     }
 
     // L3: Remote cache (if configured)
-    // TODO: Implement remote cache support
-    if (this.config.remote?.enabled) {
-      this.remoteMisses++;
+    if (this.config.remote?.enabled && this.remoteProvider) {
+      try {
+        const remoteValue = await this.remoteProvider.get(key);
+        if (remoteValue === null || remoteValue === undefined) {
+          this.remoteMisses++;
+        } else {
+          const remoteEntry = this.normalizeRemoteEntry(remoteValue);
+          if (!remoteEntry) {
+            this.remoteErrors++;
+            await this.remoteProvider.delete(key).catch(() => undefined);
+            this.remoteKeys.delete(key);
+            this.remoteSize = this.remoteKeys.size;
+          } else if (this.isExpired(remoteEntry)) {
+            this.remoteMisses++;
+            await this.remoteProvider.delete(key).catch(() => undefined);
+            this.remoteKeys.delete(key);
+            this.remoteSize = this.remoteKeys.size;
+          } else {
+            this.remoteHits++;
+            remoteEntry.hits++;
+            this.memoryCache.set(key, remoteEntry);
+            if (this.persistentCache) {
+              await this.persistentCache.set(key, remoteEntry);
+            }
+            return remoteEntry.data;
+          }
+        }
+      } catch (error) {
+        this.remoteErrors++;
+      }
     }
 
     return null;
@@ -107,7 +148,9 @@ export class AssetCache {
    */
   async set(asset: Asset, dataType: string, data: AssetData, ttl?: number): Promise<void> {
     const key = this.getCacheKey(asset, dataType);
-    const entryTTL = ttl || this.getDefaultTTL(dataType);
+    const entryTTL = ttl !== undefined && Number.isFinite(ttl) && ttl >= 0
+      ? ttl
+      : this.getDefaultTTL(dataType);
 
     const entry: CacheEntry = {
       data,
@@ -124,39 +167,100 @@ export class AssetCache {
       await this.persistentCache.set(key, entry);
     }
 
-    // TODO: Set in remote cache (if configured)
+    if (this.config.remote?.enabled && this.remoteProvider) {
+      const configuredRemoteTTL = this.config.remote.ttl;
+      const remoteTTL = Number.isFinite(configuredRemoteTTL) && configuredRemoteTTL >= 0
+        ? configuredRemoteTTL
+        : entryTTL;
+      const remoteEntry: CacheEntry = { ...entry, timestamp: Date.now(), ttl: remoteTTL };
+      try {
+        this.serializeRemoteEntry(remoteEntry);
+        await this.remoteProvider.set(key, remoteEntry, remoteTTL);
+        this.remoteKeys.add(key);
+        this.remoteSize = this.remoteKeys.size;
+      } catch (error) {
+        this.remoteErrors++;
+      }
+    }
   }
 
   /**
    * Invalidate specific asset data
    */
-  async invalidate(asset: Asset, dataType?: string): Promise<void> {
+  async invalidate(asset: Asset, dataType?: string): Promise<CacheInvalidationResult> {
     const keys = dataType 
       ? [this.getCacheKey(asset, dataType)]
       : this.getAllCacheKeys(asset);
+    let memoryComplete = true;
+    let persistentComplete = true;
+    let remoteComplete = true;
 
     for (const key of keys) {
       this.memoryCache.delete(key);
       if (this.persistentCache) {
-        await this.persistentCache.delete(key);
+        try {
+          await this.persistentCache.delete(key);
+        } catch {
+          persistentComplete = false;
+        }
       }
-      // TODO: Invalidate in remote cache (if configured)
+      if (this.config.remote?.enabled && this.remoteProvider) {
+        try {
+          await this.remoteProvider.delete(key);
+          this.remoteKeys.delete(key);
+          this.remoteSize = this.remoteKeys.size;
+        } catch (error) {
+          this.remoteErrors++;
+          remoteComplete = false;
+        }
+      }
     }
+
+    return {
+      complete: memoryComplete && persistentComplete && remoteComplete,
+      memory: memoryComplete,
+      persistent: persistentComplete,
+      remote: remoteComplete,
+    };
   }
 
   /**
    * Invalidate all assets matching a pattern
    */
-  async invalidatePattern(pattern: string): Promise<void> {
+  async invalidatePattern(pattern: string): Promise<CacheInvalidationResult> {
     const memoryKeys = this.memoryCache.keys();
     const matchingKeys = memoryKeys.filter(key => key.includes(pattern));
+    let persistentComplete = true;
+    let remoteComplete = true;
 
     for (const key of matchingKeys) {
       this.memoryCache.delete(key);
       if (this.persistentCache) {
-        await this.persistentCache.delete(key);
+        try {
+          await this.persistentCache.delete(key);
+        } catch {
+          persistentComplete = false;
+        }
       }
     }
+
+    if (this.config.remote?.enabled && this.remoteProvider) {
+      try {
+        await this.remoteProvider.clear();
+        this.remoteKeys.clear();
+        this.remoteSize = 0;
+      } catch {
+        this.remoteErrors++;
+        remoteComplete = false;
+      }
+    }
+
+    return {
+      complete: persistentComplete && remoteComplete,
+      memory: true,
+      persistent: persistentComplete,
+      remote: remoteComplete,
+    };
   }
 
   /**
@@ -167,7 +271,15 @@ export class AssetCache {
     if (this.persistentCache) {
       await this.persistentCache.clear();
     }
-    // TODO: Clear remote cache (if configured)
+    if (this.config.remote?.enabled && this.remoteProvider) {
+      try {
+        await this.remoteProvider.clear();
+        this.remoteSize = 0;
+        this.remoteKeys.clear();
+      } catch (error) {
+        this.remoteErrors++;
+      }
+    }
   }
 
   /**
@@ -180,17 +292,193 @@ export class AssetCache {
   } {
     const memoryStats = this.memoryCache.getStats();
     const persistentStats = this.persistentCache ? this.persistentCache.getStats() : { size: 0, hits: 0, misses: 0 };
+    let remoteSize = this.remoteSize;
+    if (this.remoteProvider?.size) {
+      try {
+        const reportedSize = this.remoteProvider.size();
+        if (typeof reportedSize === 'number' && Number.isFinite(reportedSize)) {
+          remoteSize = reportedSize;
+        }
+      } catch {
+        // A provider's size probe must not affect cache lookup behavior.
+      }
+    }
 
     return {
       memory: memoryStats,
       persistent: persistentStats,
       remote: {
-        // No remote cache client exists yet, so there is nothing to size.
-        size: 0,
+        size: remoteSize,
         hits: this.remoteHits,
         misses: this.remoteMisses,
         errors: this.remoteErrors,
       },
+    };
+  }
+
+  private createRemoteProvider(): RemoteCacheProvider | null {
+    if (!this.config.remote?.enabled) {
+      return null;
+    }
+
+    const remote = this.config.remote;
+    if (remote.provider) {
+      return remote.provider;
+    }
+    if (remote.client) {
+      return remote.client;
+    }
+
+    const fetcher = remote.fetcher
+      ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+    if (!fetcher) {
+      return {
+        async get(): Promise<unknown | null> {
+          throw new Error('Remote cache provider is unavailable');
+        },
+        async set(): Promise<void> {
+          throw new Error('Remote cache provider is unavailable');
+        },
+        async delete(): Promise<void> {
+          throw new Error('Remote cache provider is unavailable');
+        },
+        async clear(): Promise<void> {
+          throw new Error('Remote cache provider is unavailable');
+        },
+      };
+    }
+    let host = remote.host.trim();
+    if (!/^https?:\/\//i.test(host)) {
+      host = `${remote.protocol ?? 'http'}://${host}:${remote.port}`;
+    } else if (!host.includes(':', host.indexOf('://') + 3) && remote.port) {
+      host = `${host.replace(/\/$/, '')}:${remote.port}`;
+    } else if (/^https?:\/\/[^/]+\/$/.test(host)) {
+      host = host.replace(/\/$/, '');
+    }
+
+    const endpoint = (key: string) => `${host.replace(/\/$/, '')}/cache/${encodeURIComponent(key)}`;
+    const timeoutMs = remote.timeoutMs !== undefined &&
+      Number.isFinite(remote.timeoutMs) &&
+      remote.timeoutMs >= 0
+      ? remote.timeoutMs
+      : 5000;
+
+    return {
+      async get(key: string): Promise<unknown | null> {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timeout = controller
+          ? setTimeout(() => controller.abort(), timeoutMs)
+          : null;
+        try {
+          const response = await fetcher(endpoint(key), {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: controller?.signal,
+          });
+          const status = typeof response.status === 'number' ? response.status : 200;
+          if (status === 404 || status === 204) {
+            return null;
+          }
+          if (typeof response.ok === 'boolean' && !response.ok) {
+            throw new Error(`Remote cache returned HTTP ${status}`);
+          }
+          if (typeof response.json === 'function') {
+            return await response.json();
+          }
+          if (typeof response.text === 'function') {
+            return await response.text();
+          }
+          return null;
+        } finally {
+          if (timeout) {
+            clearTimeout(timeout);
+          }
+        }
+      },
+      async set(key: string, entry: CacheEntry, ttl?: number): Promise<void> {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timeout = controller
+          ? setTimeout(() => controller.abort(), timeoutMs)
+          : null;
+        try {
+          const serializedEntry = JSON.stringify({ ...entry, ttl: ttl ?? entry.ttl });
+          if (serializedEntry === undefined) {
+            throw new Error('Remote cache entry could not be serialized');
+          }
+          const response = await fetcher(endpoint(key), {
+            method: 'PUT',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: serializedEntry,
+            signal: controller?.signal,
+          });
+          if (typeof response.ok === 'boolean' && !response.ok) {
+            throw new Error(`Remote cache returned HTTP ${response.status}`);
+          }
+        } finally {
+          if (timeout) {
+            clearTimeout(timeout);
+          }
+        }
+      },
+      async delete(key: string): Promise<void> {
+        const response = await fetcher(endpoint(key), { method: 'DELETE' });
+        if (typeof response.ok === 'boolean' && !response.ok && response.status !== 404) {
+          throw new Error(`Remote cache returned HTTP ${response.status}`);
+        }
+      },
+      async clear(): Promise<void> {
+        const response = await fetcher(host.replace(/\/$/, '') + '/cache', { method: 'DELETE' });
+        if (typeof response.ok === 'boolean' && !response.ok) {
+          throw new Error(`Remote cache returned HTTP ${response.status}`);
+        }
+      },
+    };
+  }
+
+  private serializeRemoteEntry(entry: CacheEntry): string {
+    const serialized = JSON.stringify(entry);
+    if (serialized === undefined) {
+      throw new Error('Remote cache entry could not be serialized');
+    }
+    return serialized;
+  }
+
+  private normalizeRemoteEntry(value: unknown): CacheEntry | null {
+    let parsed = value;
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        return null;
+      }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+
+    const candidate = parsed as Partial<CacheEntry>;
+    if (
+      !candidate.data ||
+      typeof candidate.data !== 'object' ||
+      typeof candidate.timestamp !== 'number' ||
+      !Number.isFinite(candidate.timestamp) ||
+      typeof candidate.ttl !== 'number' ||
+      !Number.isFinite(candidate.ttl) ||
+      candidate.ttl < 0 ||
+      (candidate.hits !== undefined &&
+        (typeof candidate.hits !== 'number' || !Number.isFinite(candidate.hits) || candidate.hits < 0))
+    ) {
+      return null;
+    }
+
+    return {
+      data: candidate.data as AssetData,
+      timestamp: candidate.timestamp,
+      ttl: candidate.ttl,
+      hits: candidate.hits ?? 0,
     };
   }
 
