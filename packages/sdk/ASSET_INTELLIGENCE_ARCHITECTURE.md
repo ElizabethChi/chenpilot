@@ -108,6 +108,13 @@ otherwise the SDK uses an HTTP `GET`/`PUT`/`DELETE` service at
 unavailable or rejecting remote provider increments `stats.remote.errors`
 instead of rejecting asset lookups.
 
+When `set()` writes an entry, it first updates the memory and persistent
+tiers, then serializes and writes the entry to the configured remote tier
+using `remote.ttl` (with `0` supported as an immediate-expiration boundary).
+Serialization, HTTP, timeout, and provider failures are isolated from the
+successful local write: `set()` still leaves the memory/persistent result
+available and increments `stats.remote.errors`.
+
 ### 3. CacheInvalidator (Cache Invalidation Logic)
 
 Intelligent cache invalidation based on events and time.

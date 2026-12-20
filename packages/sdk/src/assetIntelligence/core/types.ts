@@ -185,6 +185,7 @@ export interface CacheConfig {
     port: number;
     ttl: number;
     protocol?: 'http' | 'https';
+    timeoutMs?: number;
     fetcher?: typeof fetch;
     provider?: {
       get(key: string): Promise<unknown | null>;

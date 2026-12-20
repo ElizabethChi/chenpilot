@@ -33,6 +33,7 @@ export interface CacheConfig {
     port: number;
     ttl: number;
     protocol?: 'http' | 'https';
+    timeoutMs?: number;
     fetcher?: typeof fetch;
     provider?: RemoteCacheProvider;
     client?: RemoteCacheProvider;
@@ -138,7 +139,9 @@ export class AssetCache {
    */
   async set(asset: Asset, dataType: string, data: AssetData, ttl?: number): Promise<void> {
     const key = this.getCacheKey(asset, dataType);
-    const entryTTL = ttl || this.getDefaultTTL(dataType);
+    const entryTTL = ttl !== undefined && Number.isFinite(ttl) && ttl >= 0
+      ? ttl
+      : this.getDefaultTTL(dataType);
 
     const entry: CacheEntry = {
       data,
@@ -156,9 +159,13 @@ export class AssetCache {
     }
 
     if (this.config.remote?.enabled && this.remoteProvider) {
-      const remoteTTL = this.config.remote.ttl || entryTTL;
+      const configuredRemoteTTL = this.config.remote.ttl;
+      const remoteTTL = Number.isFinite(configuredRemoteTTL) && configuredRemoteTTL >= 0
+        ? configuredRemoteTTL
+        : entryTTL;
       const remoteEntry: CacheEntry = { ...entry, timestamp: Date.now(), ttl: remoteTTL };
       try {
+        this.serializeRemoteEntry(remoteEntry);
         await this.remoteProvider.set(key, remoteEntry, remoteTTL);
         this.remoteKeys.add(key);
         this.remoteSize = this.remoteKeys.size;
@@ -295,17 +302,24 @@ export class AssetCache {
     let host = remote.host.trim();
     if (!/^https?:\/\//i.test(host)) {
       host = `${remote.protocol ?? 'http'}://${host}:${remote.port}`;
+    } else if (!host.includes(':', host.indexOf('://') + 3) && remote.port) {
+      host = `${host.replace(/\/$/, '')}:${remote.port}`;
     } else if (/^https?:\/\/[^/]+\/$/.test(host)) {
       host = host.replace(/\/$/, '');
     }
 
     const endpoint = (key: string) => `${host.replace(/\/$/, '')}/cache/${encodeURIComponent(key)}`;
+    const timeoutMs = remote.timeoutMs !== undefined &&
+      Number.isFinite(remote.timeoutMs) &&
+      remote.timeoutMs >= 0
+      ? remote.timeoutMs
+      : 5000;
 
     return {
       async get(key: string): Promise<unknown | null> {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         const timeout = controller
-          ? setTimeout(() => controller.abort(), 5000)
+          ? setTimeout(() => controller.abort(), timeoutMs)
           : null;
         try {
           const response = await fetcher(endpoint(key), {
@@ -336,16 +350,20 @@ export class AssetCache {
       async set(key: string, entry: CacheEntry, ttl?: number): Promise<void> {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         const timeout = controller
-          ? setTimeout(() => controller.abort(), 5000)
+          ? setTimeout(() => controller.abort(), timeoutMs)
           : null;
         try {
+          const serializedEntry = JSON.stringify({ ...entry, ttl: ttl ?? entry.ttl });
+          if (serializedEntry === undefined) {
+            throw new Error('Remote cache entry could not be serialized');
+          }
           const response = await fetcher(endpoint(key), {
             method: 'PUT',
             headers: {
               Accept: 'application/json',
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ ...entry, ttl: ttl ?? entry.ttl }),
+            body: serializedEntry,
             signal: controller?.signal,
           });
           if (typeof response.ok === 'boolean' && !response.ok) {
@@ -370,6 +388,14 @@ export class AssetCache {
         }
       },
     };
+  }
+
+  private serializeRemoteEntry(entry: CacheEntry): string {
+    const serialized = JSON.stringify(entry);
+    if (serialized === undefined) {
+      throw new Error('Remote cache entry could not be serialized');
+    }
+    return serialized;
   }
 
   private normalizeRemoteEntry(value: unknown): CacheEntry | null {

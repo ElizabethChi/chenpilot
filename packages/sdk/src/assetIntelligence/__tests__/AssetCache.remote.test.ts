@@ -85,3 +85,102 @@ describe('AssetCache remote reads', () => {
     expect(cache.getStats().remote.errors).toBe(2);
   });
 });
+
+describe('AssetCache remote writes', () => {
+  it('does not call the remote provider when remote caching is disabled', async () => {
+    const cache = new AssetCache({
+      memory: { maxSize: 10, ttl: 60_000 },
+      persistent: { enabled: false, path: '', ttl: 60_000 },
+      remote: { enabled: false, host: 'localhost', port: 6379, ttl: 12_345 },
+    });
+
+    await cache.set(asset, 'general', { lastUpdated: 100 });
+
+    expect(cache.getStats().memory.size).toBe(1);
+    expect(cache.getStats().remote.errors).toBe(0);
+  });
+
+  it('writes an entry using the configured remote TTL', async () => {
+    let writtenKey = '';
+    let writtenEntry: unknown;
+    let writtenTTL: number | undefined;
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async (key, entry, ttl) => {
+        writtenKey = key;
+        writtenEntry = entry;
+        writtenTTL = ttl;
+      },
+      delete: async () => undefined,
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache({
+      ...config(provider),
+      remote: { enabled: true, host: 'localhost', port: 6379, ttl: 12_345, provider },
+    });
+
+    await cache.set(asset, 'general', { lastUpdated: 100 }, 60_000);
+
+    expect(writtenKey).not.toBe('');
+    expect(writtenTTL).toBe(12_345);
+    expect(writtenEntry).toMatchObject({ ttl: 12_345, data: { lastUpdated: 100 } });
+    expect(await cache.get(asset, 'general')).toEqual({ lastUpdated: 100 });
+  });
+
+  it('preserves memory and persistent results when remote write times out', async () => {
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => {
+        throw new Error('The operation timed out');
+      },
+      delete: async () => undefined,
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache({
+      ...config(provider),
+      remote: { enabled: true, host: 'localhost', port: 6379, ttl: 1000, timeoutMs: 1, provider },
+    });
+
+    await cache.set(asset, 'general', { lastUpdated: 100 });
+
+    expect(await cache.get(asset, 'general')).toEqual({ lastUpdated: 100 });
+    expect(cache.getStats().remote.errors).toBe(1);
+  });
+
+  it('preserves local cache when entry serialization fails', async () => {
+    let remoteCalled = false;
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => { remoteCalled = true; },
+      delete: async () => undefined,
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache(config(provider));
+    const circular: any = { lastUpdated: 100 };
+    circular.self = circular;
+
+    await cache.set(asset, 'general', circular);
+
+    expect(remoteCalled).toBe(false);
+    expect(await cache.get(asset, 'general')).toBe(circular);
+    expect(cache.getStats().remote.errors).toBe(1);
+  });
+
+  it('uses zero TTL as an immediate expiration boundary', async () => {
+    let writtenTTL: number | undefined;
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async (_key, _entry, ttl) => { writtenTTL = ttl; },
+      delete: async () => undefined,
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache({
+      ...config(provider),
+      remote: { enabled: true, host: 'localhost', port: 6379, ttl: 0, provider },
+    });
+
+    await cache.set(asset, 'general', { lastUpdated: 100 });
+
+    expect(writtenTTL).toBe(0);
+  });
+});

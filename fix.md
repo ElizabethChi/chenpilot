@@ -1,11 +1,11 @@
-#1317 [Bot] Prevent sensitive transaction data from entering Discord error logs
+#1319 [SDK] Write asset cache entries to the configured remote layer
 Repo Avatar
 gear5labs/chenpilot
 Problem
-Several adapter error paths log exception messages or backend failures, so future errors could include payloads or recipient data.
+AssetCache accepts remote cache configuration but set() currently writes only to memory and persistent storage.
 
 Acceptance criteria
-Define a shared redaction boundary for interaction and backend errors before logging.
-Use sentinel secrets in tests and assert they are absent from captured logs and replies.
+Write serialized entries using the configured TTL and preserve the existing local-cache result when remote storage fails.
+Test disabled, enabled, timeout, and serialization-error paths.
 Add focused automated tests for success, failure, and boundary conditions.
 Update the owning documentation when behavior or configuration changes.
