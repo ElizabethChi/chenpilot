@@ -3,6 +3,7 @@ import {
   DeploymentManager,
   DeploymentStatus,
   DeploymentConfig,
+  evaluateIngestionFreshness,
 } from "../deploymentManager";
 
 describe("DeploymentManager", () => {
@@ -223,6 +224,109 @@ describe("DeploymentManager", () => {
 
       expect(result.success).toBe(false);
       expect(result.message).toContain("Insufficient healthy instances");
+    });
+  });
+
+  describe("ledger-ingestion freshness gate (#1274)", () => {
+    it("evaluateIngestionFreshness passes when within the lag threshold", () => {
+      const now = Date.parse("2026-12-20T00:10:00.000Z");
+      expect(
+        evaluateIngestionFreshness("2026-12-20T00:09:00.000Z", 2 * 60 * 1000, now)
+      ).toBe(true);
+    });
+
+    it("evaluateIngestionFreshness fails when past the lag threshold", () => {
+      const now = Date.parse("2026-12-20T00:10:00.000Z");
+      expect(
+        evaluateIngestionFreshness("2026-12-20T00:05:00.000Z", 2 * 60 * 1000, now)
+      ).toBe(false);
+    });
+
+    it("evaluateIngestionFreshness fails closed on a missing timestamp", () => {
+      expect(evaluateIngestionFreshness(undefined, 60000)).toBe(false);
+      expect(evaluateIngestionFreshness(null, 60000)).toBe(false);
+    });
+
+    it("evaluateIngestionFreshness fails closed on an unparseable timestamp", () => {
+      expect(evaluateIngestionFreshness("not-a-date", 60000)).toBe(false);
+    });
+
+    it("evaluateIngestionFreshness treats exactly-at-threshold as fresh (boundary)", () => {
+      const now = Date.parse("2026-12-20T00:10:00.000Z");
+      expect(
+        evaluateIngestionFreshness("2026-12-20T00:08:00.000Z", 2 * 60 * 1000, now)
+      ).toBe(true);
+    });
+
+    it("recordIngestionFreshness merges into existing agent/dataFlows health", () => {
+      manager.registerInstance("instance-1", "1.0.0");
+      manager.recordCriticalHealth("instance-1", { agent: true, dataFlows: true });
+      manager.recordIngestionFreshness("instance-1", false);
+
+      const instance = manager.getInstanceState("instance-1");
+      expect(instance?.criticalHealth).toEqual({
+        agent: true,
+        dataFlows: true,
+        ingestionFresh: false,
+      });
+    });
+
+    it("recordIngestionFreshness defaults agent/dataFlows to healthy when never recorded", () => {
+      manager.registerInstance("instance-1", "1.0.0");
+      manager.recordIngestionFreshness("instance-1", true);
+
+      const instance = manager.getInstanceState("instance-1");
+      expect(instance?.criticalHealth).toEqual({
+        agent: true,
+        dataFlows: true,
+        ingestionFresh: true,
+      });
+    });
+
+    it("recordIngestionFreshness throws for an unknown instance", () => {
+      expect(() => manager.recordIngestionFreshness("missing", true)).toThrow(
+        "Instance missing not found"
+      );
+    });
+
+    it("blocks a cutover when ingestion is stale, even though agent/dataFlows pass", async () => {
+      manager.registerInstance("instance-1", "1.0.0");
+      manager.registerInstance("instance-2", "1.0.0");
+      manager.updateActiveConnections("instance-1", 0);
+      manager.updateActiveConnections("instance-2", 0);
+      manager.recordCriticalHealth("instance-1", { agent: true, dataFlows: true });
+      manager.recordIngestionFreshness("instance-1", false);
+
+      const result = await manager.executeDeployment({
+        instanceId: "instance-1",
+        targetVersion: "2.0.0",
+        drainTimeoutMs: 50,
+        minHealthyInstances: 1,
+        enableVersionFencing: false,
+        healthTimeoutMs: 20,
+      });
+
+      expect(result.success).toBe(false);
+      expect(manager.getCurrentVersion()).toBe("1.0.0");
+    });
+
+    it("does not block a cutover when ingestion freshness was never reported", async () => {
+      manager.registerInstance("instance-1", "1.0.0");
+      manager.registerInstance("instance-2", "1.0.0");
+      manager.updateActiveConnections("instance-1", 0);
+      manager.updateActiveConnections("instance-2", 0);
+      manager.recordCriticalHealth("instance-1", { agent: true, dataFlows: true });
+
+      const result = await manager.executeDeployment({
+        instanceId: "instance-1",
+        targetVersion: "2.0.0",
+        drainTimeoutMs: 50,
+        minHealthyInstances: 1,
+        enableVersionFencing: false,
+        healthTimeoutMs: 20,
+      });
+
+      expect(result.success).toBe(true);
     });
   });
 });

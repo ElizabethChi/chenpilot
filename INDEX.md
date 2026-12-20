@@ -90,6 +90,7 @@ See detailed documentation:
 - [docs/ENCRYPTION_KEY_ROTATION.md](docs/ENCRYPTION_KEY_ROTATION.md) — Encryption key rotation runbook
 - [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md) — Environment Variables
 - [docs/EVENT_STANDARD.md](docs/EVENT_STANDARD.md) — Cross-Contract Event Standard
+- [docs/EXPORT_RETENTION.md](docs/EXPORT_RETENTION.md) — Export Retention and Deletion
 - [docs/GENERATED_FILES_POLICY.md](docs/GENERATED_FILES_POLICY.md) — Generated Files Policy
 - [docs/ISSUES_1090_1091_1092_1095_SUMMARY.md](docs/ISSUES_1090_1091_1092_1095_SUMMARY.md) — Planner Fallbacks, Policy Rationales, Diagnostic Traces & Idempotency (#1090, #1091, #1092, #1095)
 - [docs/MULTI_HOP_ARCHITECTURE.md](docs/MULTI_HOP_ARCHITECTURE.md) — Multi-Hop Trade Path Evaluation - Architecture
@@ -114,6 +115,7 @@ See detailed documentation:
 - [docs/TEMPORAL_SAFETY_BUDGETING.md](docs/TEMPORAL_SAFETY_BUDGETING.md) — Temporal Safety Verification & Economic Budgeting System
 - [docs/TOOLS.md](docs/TOOLS.md) — Agent Tools Documentation
 - [docs/TRANSACTION_JOURNEY_SLO.md](docs/TRANSACTION_JOURNEY_SLO.md) — Transaction user-journey SLIs, SLOs, and runbook
+- [docs/TRANSACTION_STATE_MAP.md](docs/TRANSACTION_STATE_MAP.md) — Transaction States: Approval Through Settlement
 - [docs/TYPE_SAFETY_CLEANUP.md](docs/TYPE_SAFETY_CLEANUP.md) — Type Safety Cleanup Program
 - [docs/VAULT_ACCOUNTING_INVARIANTS.md](docs/VAULT_ACCOUNTING_INVARIANTS.md) — Vault Accounting Invariants: core_vault State Consistency
 - [docs/agent-state-boundaries.md](docs/agent-state-boundaries.md) — Agent state boundaries
