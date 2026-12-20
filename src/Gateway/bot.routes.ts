@@ -1,6 +1,8 @@
 import { Router, Request, Response } from "express";
 import { BotSessionService } from "../Bot/botSession.service";
 import { BotSessionType, BotPlatform } from "../Bot/botSession.entity";
+import { guildConfigService } from "../Bot/guildConfig.service";
+import { authenticateToken } from "../Auth/auth.middleware";
 import logger from "../config/logger";
 import { auditLogService } from "../AuditLog/auditLog.service";
 import { AuditAction, AuditSeverity } from "../AuditLog/auditLog.entity";
@@ -8,6 +10,8 @@ import { AuditAction, AuditSeverity } from "../AuditLog/auditLog.entity";
 const router = Router();
 
 const botSessionService = new BotSessionService();
+
+const GUILD_PLATFORMS = Object.values(BotPlatform) as string[];
 
 // Log bot command metrics
 router.post("/metrics", async (req: Request, res: Response) => {
@@ -235,5 +239,99 @@ router.delete("/sessions/user/:userId", async (req: Request, res: Response) => {
     });
   }
 });
+
+// Export a guild's configuration for an administrator to inspect (#1246).
+router.get(
+  "/guild-config/:platform/:guildId/export",
+  authenticateToken,
+  async (req: Request, res: Response) => {
+    try {
+      const { platform, guildId } = req.params;
+      const { userId } = req.user as { userId: string };
+
+      if (!GUILD_PLATFORMS.includes(platform)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid platform. Must be one of: ${GUILD_PLATFORMS.join(", ")}`,
+        });
+      }
+
+      const exported = await guildConfigService.exportConfig({
+        platform: platform as BotPlatform,
+        guildId,
+      });
+
+      await auditLogService.log({
+        userId,
+        action: AuditAction.GUILD_CONFIG_EXPORTED,
+        severity: AuditSeverity.INFO,
+        resource: `${platform}:${guildId}`,
+        metadata: { platform, guildId, found: exported !== null },
+        success: true,
+      });
+
+      if (!exported) {
+        return res.status(404).json({
+          success: false,
+          message: "No configuration found for this guild",
+        });
+      }
+
+      return res.status(200).json({ success: true, data: exported });
+    } catch (error) {
+      logger.error("Error exporting guild configuration", { error, params: req.params });
+      return res.status(500).json({
+        success: false,
+        message: "Failed to export guild configuration",
+      });
+    }
+  }
+);
+
+// Permanently delete a guild's configuration (#1246).
+router.delete(
+  "/guild-config/:platform/:guildId",
+  authenticateToken,
+  async (req: Request, res: Response) => {
+    try {
+      const { platform, guildId } = req.params;
+      const { userId } = req.user as { userId: string };
+
+      if (!GUILD_PLATFORMS.includes(platform)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid platform. Must be one of: ${GUILD_PLATFORMS.join(", ")}`,
+        });
+      }
+
+      const deleted = await guildConfigService.deleteConfig({
+        platform: platform as BotPlatform,
+        guildId,
+      });
+
+      await auditLogService.log({
+        userId,
+        action: AuditAction.GUILD_CONFIG_DELETED,
+        severity: AuditSeverity.WARNING,
+        resource: `${platform}:${guildId}`,
+        metadata: { platform, guildId, deleted },
+        success: true,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: deleted
+          ? "Guild configuration deleted"
+          : "No configuration existed for this guild",
+      });
+    } catch (error) {
+      logger.error("Error deleting guild configuration", { error, params: req.params });
+      return res.status(500).json({
+        success: false,
+        message: "Failed to delete guild configuration",
+      });
+    }
+  }
+);
 
 export default router;

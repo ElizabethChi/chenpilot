@@ -52,6 +52,7 @@ import { WebhookIdempotency } from "../Gateway/webhookIdempotency.entity";
 import { AuditLog } from "../AuditLog/auditLog.entity";
 import { DeployedContract } from "../ContractRegistry/contractRegistry.entity";
 import { BotSession } from "../Bot/botSession.entity";
+import { GuildConfig } from "../Bot/guildConfig.entity";
 import { IndexerCursor } from "../services/stellarIndexer/indexerCursor.entity";
 import {
   AdminWorkflowPolicy,
@@ -103,6 +104,7 @@ const dbOptions: DataSourceOptions = {
     AuditLog,
     DeployedContract,
     BotSession,
+    GuildConfig,
     IndexerCursor,
     AdminWorkflowPolicy,
     AdminWorkflowInstance,
