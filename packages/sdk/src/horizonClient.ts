@@ -9,24 +9,14 @@ import {
   isAbortError,
 } from "./abort";
 import type { AbortSignalLike } from "./types";
+import { providerUnavailableError, providerRequestError, SdkError } from "./errors";
+import { ConcurrencyLimiter } from "./concurrencyLimiter";
 
 export interface RetryConfig {
   maxAttempts?: number;
   initialDelayMs?: number;
   maxDelayMs?: number;
   backoffMultiplier?: number;
-}
-
-/**
- * Wraps a Horizon failure that must not be retried (e.g. a 4xx response other
- * than 429). Without this marker the outer retry loop would re-attempt every
- * thrown error, so client errors would be retried as if they were transient.
- */
-class NonRetryableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "NonRetryableError";
-  }
 }
 
 export interface PaginationOptions {
@@ -105,6 +95,13 @@ export interface HorizonClientOptions {
   fetchFn?: FetchLike;
   timeout?: number;
   retry?: RetryConfig;
+  /**
+   * Bounds how many requests this client has in flight at once (#1233).
+   * A plain number is shorthand for `{ maxConcurrent: number }`. Shared
+   * across every call this instance makes; omit it to leave requests
+   * unbounded (the previous, still-default behavior).
+   */
+  concurrency?: number | ConcurrencyLimiter;
 }
 
 /**
@@ -115,6 +112,7 @@ export class HorizonClient {
   private fetch: FetchLike;
   private timeout?: number;
   private retryConfig: Required<RetryConfig>;
+  private concurrencyLimiter: ConcurrencyLimiter | null;
 
   constructor(options: HorizonClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? "https://horizon.stellar.org";
@@ -126,6 +124,30 @@ export class HorizonClient {
       maxDelayMs: options.retry?.maxDelayMs ?? 5000,
       backoffMultiplier: options.retry?.backoffMultiplier ?? 2,
     };
+    this.concurrencyLimiter =
+      options.concurrency === undefined
+        ? null
+        : options.concurrency instanceof ConcurrencyLimiter
+          ? options.concurrency
+          : new ConcurrencyLimiter({ maxConcurrent: options.concurrency });
+  }
+
+  /** Requests this client currently has in flight (0 when concurrency is unbounded). */
+  get activeRequestCount(): number {
+    return this.concurrencyLimiter?.activeCount ?? 0;
+  }
+
+  /** Requests waiting for a free slot (0 when concurrency is unbounded). */
+  get queuedRequestCount(): number {
+    return this.concurrencyLimiter?.queuedCount ?? 0;
+  }
+
+  private boundedFetch(url: string, init: FetchOptions): Promise<Response> {
+    if (!this.concurrencyLimiter) return this.fetch(url, init);
+    return this.concurrencyLimiter.run(
+      () => this.fetch(url, init),
+      init.signal as AbortSignalLike | undefined
+    );
   }
 
   /**
@@ -172,7 +194,10 @@ export class HorizonClient {
         
         // Don't start a new attempt if deadline already exceeded
         if (remaining <= 0) {
-          throw new Error(`Request deadline exceeded after ${elapsed}ms`);
+          throw providerUnavailableError(
+            `Request deadline exceeded after ${elapsed}ms`,
+            { elapsedMs: elapsed }
+          );
         }
         attemptTimeout = remaining;
       }
@@ -180,46 +205,50 @@ export class HorizonClient {
       const combined = combineSignals(attemptTimeout, options?.signal);
       try {
         throwIfAborted(combined.signal);
-        const response = await this.fetch(url, {
+        const response = await this.boundedFetch(url, {
           signal: combined.signal as AbortSignal | undefined,
         });
 
         if (!response.ok) {
           const errorText = await response.text();
-          const error = new Error(
-            `Failed to fetch account offers: ${response.status} ${errorText}`
-          );
-          
+          const message = `Failed to fetch account offers: ${response.status} ${errorText}`;
+
           // Retry on 5xx errors or 429 (rate limit)
           if (response.status >= 500 || response.status === 429) {
-            lastError = error;
+            lastError = providerUnavailableError(message, {
+              httpStatus: response.status,
+            });
             combined.cleanup();
-            
+
             // Calculate backoff delay for next retry
             if (attempt < this.retryConfig.maxAttempts - 1) {
               const delay = Math.min(
                 this.retryConfig.initialDelayMs * Math.pow(this.retryConfig.backoffMultiplier, attempt),
                 this.retryConfig.maxDelayMs
               );
-              
+
               // Check if we have time for backoff within deadline
               if (totalDeadline !== undefined) {
                 const elapsed = Date.now() - requestStartTime;
                 const remaining = totalDeadline - elapsed;
                 if (remaining < delay) {
-                  throw new Error(`Request deadline exceeded during retry backoff`);
+                  throw providerUnavailableError(
+                    "Request deadline exceeded during retry backoff",
+                    { elapsedMs: elapsed }
+                  );
                 }
               }
-              
+
               // Abort during backoff releases timers and prevents next attempt
               await abortableSleep(delay, options?.signal);
             }
             continue;
           }
-          
-          // Non-retryable error (e.g. 4xx other than 429): mark it so the
-          // outer catch re-throws immediately instead of retrying.
-          throw new NonRetryableError(error.message);
+
+          // Non-retryable error (e.g. 4xx other than 429): recoverable:false
+          // on the thrown SdkError tells the outer catch to re-throw
+          // immediately instead of retrying.
+          throw providerRequestError(message, { httpStatus: response.status });
         }
 
         const data = (await response.json()) as HorizonApiResponse<AccountOffer>;
@@ -257,11 +286,20 @@ export class HorizonClient {
         }
 
         // Client errors (4xx other than 429) are terminal: surface them now.
-        if (error instanceof NonRetryableError) {
+        if (error instanceof SdkError && !error.recoverable) {
           throw error;
         }
 
-        lastError = error as Error;
+        // A raw fetch-layer failure (DNS, connection reset, etc.) is always
+        // transient as far as this client is concerned, so it gets the same
+        // retryable marker as an HTTP 5xx/429 once retries are exhausted.
+        lastError =
+          error instanceof SdkError
+            ? error
+            : providerUnavailableError(
+                error instanceof Error ? error.message : String(error),
+                { cause: error }
+              );
         
         // Only retry if we haven't exhausted attempts
         if (attempt < this.retryConfig.maxAttempts - 1) {
@@ -275,16 +313,19 @@ export class HorizonClient {
             const elapsed = Date.now() - requestStartTime;
             const remaining = totalDeadline - elapsed;
             if (remaining < delay) {
-              throw new Error(`Request deadline exceeded during retry backoff`);
+              throw providerUnavailableError(
+                "Request deadline exceeded during retry backoff",
+                { elapsedMs: elapsed }
+              );
             }
           }
-          
+
           await abortableSleep(delay, options?.signal);
         }
       }
     }
 
-    throw lastError ?? new Error("Request failed after all retry attempts");
+    throw lastError ?? providerUnavailableError("Request failed after all retry attempts");
   }
 
   /**

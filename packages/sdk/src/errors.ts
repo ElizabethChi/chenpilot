@@ -271,3 +271,43 @@ export function insufficientFundsError(
     message,
   });
 }
+
+// ─── Provider retryability (#1232) ────────────────────────────────────────────
+
+/**
+ * Raised when a backing provider (Horizon, RPC, etc.) fails in a way the SDK
+ * itself already retried (or couldn't, because the deadline ran out) -- the
+ * failure is transient, not a property of the request, so a caller may retry
+ * it again later on their own terms. `recoverable` is `true`.
+ */
+export function providerUnavailableError(
+  message: string,
+  details?: Record<string, unknown>,
+): SdkError {
+  return new SdkError({
+    category: ErrorCategory.TRANSPORT,
+    code: "PROVIDER_UNAVAILABLE",
+    message,
+    recoverable: true,
+    details,
+  });
+}
+
+/**
+ * Raised when a provider rejects a request for a reason that will not change
+ * on retry (a 4xx response other than 429): the request itself, not the
+ * provider's availability, is the problem. `recoverable` is `false` -- a
+ * caller must fix the request before trying again, not simply retry it.
+ */
+export function providerRequestError(
+  message: string,
+  details?: Record<string, unknown>,
+): SdkError {
+  return new SdkError({
+    category: ErrorCategory.EXECUTION,
+    code: "PROVIDER_REQUEST_ERROR",
+    message,
+    recoverable: false,
+    details,
+  });
+}
