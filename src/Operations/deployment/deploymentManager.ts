@@ -20,6 +20,15 @@ export enum DeploymentStatus {
 export interface CriticalHealth {
   agent: boolean;
   dataFlows: boolean;
+  /**
+   * Whether ledger ingestion is caught up with the chain tip (#1274).
+   * Optional and defaults to "pass" when absent, so existing callers that
+   * only ever checked `agent`/`dataFlows` are unaffected. Set it via
+   * `recordIngestionFreshness`/`evaluateIngestionFreshness` rather than
+   * writing it directly, so the same lag threshold logic is reused
+   * everywhere this is computed.
+   */
+  ingestionFresh?: boolean;
 }
 
 export interface InstanceState {
@@ -54,6 +63,29 @@ export interface DeploymentResult {
   message: string;
   completedAt: number;
   durationMs: number;
+}
+
+/**
+ * Decide whether ledger ingestion is fresh enough to shift traffic to a new
+ * version (#1274). `lastLedgerClosedAt` is an `IndexerCursor` row's
+ * `lastLedgerClosedAt` (ISO timestamp of the last ledger the indexer fully
+ * processed) — `undefined`/`null`/unparseable means ingestion has never
+ * reported in, which fails the gate the same as being too far behind,
+ * since "never seen a cursor" is not a safe state to cut traffic over to.
+ */
+export function evaluateIngestionFreshness(
+  lastLedgerClosedAt: string | null | undefined,
+  maxLagMs: number,
+  now: number = Date.now()
+): boolean {
+  if (!lastLedgerClosedAt) {
+    return false;
+  }
+  const closedAtMs = Date.parse(lastLedgerClosedAt);
+  if (Number.isNaN(closedAtMs)) {
+    return false;
+  }
+  return now - closedAtMs <= maxLagMs;
 }
 
 /**
@@ -232,6 +264,25 @@ export class DeploymentManager {
       throw new Error("agent and dataFlows health flags are required");
     }
     instance.criticalHealth = { agent: health.agent, dataFlows: health.dataFlows };
+    instance.lastHealthCheck = Date.now();
+  }
+
+  /**
+   * Record whether ledger ingestion is caught up with the chain tip for an
+   * instance (#1274), merging into whatever `agent`/`dataFlows` health is
+   * already recorded rather than requiring `recordCriticalHealth` to be
+   * called again with every field.
+   */
+  recordIngestionFreshness(instanceId: string, fresh: boolean): void {
+    const instance = this.instances.get(instanceId);
+    if (!instance) {
+      throw new Error(`Instance ${instanceId} not found`);
+    }
+    instance.criticalHealth = {
+      agent: instance.criticalHealth?.agent ?? true,
+      dataFlows: instance.criticalHealth?.dataFlows ?? true,
+      ingestionFresh: fresh,
+    };
     instance.lastHealthCheck = Date.now();
   }
 
@@ -454,7 +505,11 @@ export class DeploymentManager {
     if (!instance.criticalHealth) {
       return true;
     }
-    return instance.criticalHealth.agent && instance.criticalHealth.dataFlows;
+    return (
+      instance.criticalHealth.agent &&
+      instance.criticalHealth.dataFlows &&
+      instance.criticalHealth.ingestionFresh !== false
+    );
   }
 
   /**
