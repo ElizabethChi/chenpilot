@@ -1,11 +1,11 @@
-#1319 [SDK] Write asset cache entries to the configured remote layer
+#1320 [SDK] Propagate asset invalidation to the remote cache
 Repo Avatar
 gear5labs/chenpilot
 Problem
-AssetCache accepts remote cache configuration but set() currently writes only to memory and persistent storage.
+AssetCache invalidates local entries but leaves the remote invalidation TODO in place, allowing stale remote data to be reloaded.
 
 Acceptance criteria
-Write serialized entries using the configured TTL and preserve the existing local-cache result when remote storage fails.
-Test disabled, enabled, timeout, and serialization-error paths.
+Invalidate one data-type key and all asset keys consistently across configured cache layers.
+Test partial provider failure and ensure the result reports or records incomplete invalidation.
 Add focused automated tests for success, failure, and boundary conditions.
 Update the owning documentation when behavior or configuration changes.

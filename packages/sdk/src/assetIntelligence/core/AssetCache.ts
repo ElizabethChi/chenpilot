@@ -47,6 +47,13 @@ export interface CacheEntry {
   hits: number;
 }
 
+export interface CacheInvalidationResult {
+  complete: boolean;
+  memory: boolean;
+  persistent: boolean;
+  remote: boolean;
+}
+
 export class AssetCache {
   private memoryCache: MemoryCache;
   private persistentCache: PersistentCache | null;
@@ -178,15 +185,22 @@ export class AssetCache {
   /**
    * Invalidate specific asset data
    */
-  async invalidate(asset: Asset, dataType?: string): Promise<void> {
+  async invalidate(asset: Asset, dataType?: string): Promise<CacheInvalidationResult> {
     const keys = dataType 
       ? [this.getCacheKey(asset, dataType)]
       : this.getAllCacheKeys(asset);
+    let memoryComplete = true;
+    let persistentComplete = true;
+    let remoteComplete = true;
 
     for (const key of keys) {
       this.memoryCache.delete(key);
       if (this.persistentCache) {
-        await this.persistentCache.delete(key);
+        try {
+          await this.persistentCache.delete(key);
+        } catch {
+          persistentComplete = false;
+        }
       }
       if (this.config.remote?.enabled && this.remoteProvider) {
         try {
@@ -195,24 +209,56 @@ export class AssetCache {
           this.remoteSize = this.remoteKeys.size;
         } catch (error) {
           this.remoteErrors++;
+          remoteComplete = false;
         }
       }
     }
+
+    return {
+      complete: memoryComplete && persistentComplete && remoteComplete,
+      memory: memoryComplete,
+      persistent: persistentComplete,
+      remote: remoteComplete,
+    };
   }
 
   /**
    * Invalidate all assets matching a pattern
    */
-  async invalidatePattern(pattern: string): Promise<void> {
+  async invalidatePattern(pattern: string): Promise<CacheInvalidationResult> {
     const memoryKeys = this.memoryCache.keys();
     const matchingKeys = memoryKeys.filter(key => key.includes(pattern));
+    let persistentComplete = true;
+    let remoteComplete = true;
 
     for (const key of matchingKeys) {
       this.memoryCache.delete(key);
       if (this.persistentCache) {
-        await this.persistentCache.delete(key);
+        try {
+          await this.persistentCache.delete(key);
+        } catch {
+          persistentComplete = false;
+        }
       }
     }
+
+    if (this.config.remote?.enabled && this.remoteProvider) {
+      try {
+        await this.remoteProvider.clear();
+        this.remoteKeys.clear();
+        this.remoteSize = 0;
+      } catch {
+        this.remoteErrors++;
+        remoteComplete = false;
+      }
+    }
+
+    return {
+      complete: persistentComplete && remoteComplete,
+      memory: true,
+      persistent: persistentComplete,
+      remote: remoteComplete,
+    };
   }
 
   /**

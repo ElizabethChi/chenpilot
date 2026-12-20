@@ -4,7 +4,7 @@
  */
 
 export { AssetIntelligence } from './core/AssetIntelligence';
-export { AssetCache } from './core/AssetCache';
+export { AssetCache, type CacheInvalidationResult } from './core/AssetCache';
 export { CacheInvalidator } from './core/CacheInvalidator';
 export * from './core/types';
 

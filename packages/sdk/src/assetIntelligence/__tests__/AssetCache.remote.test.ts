@@ -184,3 +184,101 @@ describe('AssetCache remote writes', () => {
     expect(writtenTTL).toBe(0);
   });
 });
+
+describe('AssetCache remote invalidation', () => {
+  it('invalidates one data-type key across memory and remote layers', async () => {
+    const deleted: string[] = [];
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => undefined,
+      delete: async (key) => { deleted.push(key); },
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache(config(provider));
+    await cache.set(asset, 'general', { lastUpdated: 100 });
+
+    const result = await cache.invalidate(asset, 'general');
+
+    expect(result).toEqual({ complete: true, memory: true, persistent: true, remote: true });
+    expect(deleted).toHaveLength(1);
+    expect(await cache.get(asset, 'general')).toBeNull();
+  });
+
+  it('invalidates all known asset data-type keys', async () => {
+    const deleted: string[] = [];
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => undefined,
+      delete: async (key) => { deleted.push(key); },
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache(config(provider));
+
+    for (const dataType of ['general', 'metadata', 'price', 'trust', 'compatibility']) {
+      await cache.set(asset, dataType, { lastUpdated: 100 });
+    }
+
+    const result = await cache.invalidate(asset);
+
+    expect(result.complete).toBe(true);
+    expect(deleted).toHaveLength(5);
+  });
+
+  it('records partial remote invalidation and continues remaining keys', async () => {
+    let deleteCalls = 0;
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => undefined,
+      delete: async () => {
+        deleteCalls++;
+        if (deleteCalls === 2) throw new Error('partial provider failure');
+      },
+      clear: async () => undefined,
+    };
+    const cache = new AssetCache(config(provider));
+
+    for (const dataType of ['general', 'metadata', 'price']) {
+      await cache.set(asset, dataType, { lastUpdated: 100 });
+    }
+
+    const result = await cache.invalidate(asset);
+
+    expect(result.complete).toBe(false);
+    expect(result.remote).toBe(false);
+    expect(deleteCalls).toBe(5);
+    expect(cache.getStats().remote.errors).toBeGreaterThanOrEqual(1);
+  });
+
+  it('invalidates remote entries for pattern requests', async () => {
+    let cleared = false;
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => undefined,
+      delete: async () => undefined,
+      clear: async () => { cleared = true; },
+    };
+    const cache = new AssetCache(config(provider));
+
+    await cache.set(asset, 'general', { lastUpdated: 100 });
+    const result = await cache.invalidatePattern('USDC');
+
+    expect(cleared).toBe(true);
+    expect(result.complete).toBe(true);
+  });
+
+  it('reports remote pattern invalidation failure', async () => {
+    const provider: RemoteCacheProvider = {
+      get: async () => null,
+      set: async () => undefined,
+      delete: async () => undefined,
+      clear: async () => { throw new Error('remote unavailable'); },
+    };
+    const cache = new AssetCache(config(provider));
+
+    const result = await cache.invalidatePattern('*');
+
+    expect(result.complete).toBe(false);
+    expect(result.remote).toBe(false);
+    expect(cache.getStats().remote.errors).toBe(1);
+  });
+});

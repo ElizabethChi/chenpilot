@@ -115,6 +115,15 @@ Serialization, HTTP, timeout, and provider failures are isolated from the
 successful local write: `set()` still leaves the memory/persistent result
 available and increments `stats.remote.errors`.
 
+Invalidation is applied to memory, persistent, and configured remote layers.
+`invalidate(asset, dataType)` deletes the specific key; `invalidate(asset)`
+deletes all supported data-type keys for that asset. Pattern invalidation
+clears matching local entries and clears the configured remote tier when
+remote caching is enabled. Invalidation reports `{ complete, memory,
+persistent, remote }`; provider failures are also recorded in
+`stats.remote.errors`, and one failed remote key does not stop invalidation
+of the remaining asset keys.
+
 ### 3. CacheInvalidator (Cache Invalidation Logic)
 
 Intelligent cache invalidation based on events and time.
