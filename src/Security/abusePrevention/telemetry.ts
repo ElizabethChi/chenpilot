@@ -1,4 +1,4 @@
-import logger from "../../config/logger";
+import logger, { redactSensitiveData } from "../../config/logger";
 import { PolicyAction } from "../../AuditLog/auditEvent.types";
 import { AbusePreventionService } from "./AbusePreventionService";
 import { AbuseEvent } from "./types";
@@ -54,8 +54,13 @@ export class AbuseTelemetry {
     }
   }
 
+  /**
+   * Returned to operators via the admin "/events" endpoint, so events are
+   * redacted the same way logger output is: this array bypasses winston's
+   * format pipeline and goes straight into an HTTP JSON response.
+   */
   getRecent(limit = 100): AbuseEvent[] {
-    return this.recent.slice(-limit).reverse();
+    return this.recent.slice(-limit).reverse().map((event) => redactSensitiveData(event) as AbuseEvent);
   }
 
   clear(): void {
