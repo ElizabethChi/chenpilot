@@ -40,6 +40,18 @@ export class AssetCache {
   private cachePolicy: CachePolicy;
   private config: CacheConfig;
 
+  // Remote cache tier counters (#1322). There is no remote cache client
+  // implemented yet (see the `// TODO: Implement remote cache support`
+  // markers below), so these stay at their stable zero defaults whenever
+  // `config.remote` is absent or disabled. `remoteHits` and `remoteErrors`
+  // also stay at zero today even when `config.remote.enabled` is true,
+  // since a lookup can only ever reach a miss until a real remote client
+  // exists; they are tracked now so getStats()'s shape, and callers that
+  // already read it, do not need to change again once a real client lands.
+  private remoteHits = 0;
+  private remoteMisses = 0;
+  private remoteErrors = 0;
+
   constructor(config: CacheConfig) {
     this.config = config;
     this.cachePolicy = new CachePolicy(EvictionPolicy.LRU);
@@ -80,6 +92,9 @@ export class AssetCache {
 
     // L3: Remote cache (if configured)
     // TODO: Implement remote cache support
+    if (this.config.remote?.enabled) {
+      this.remoteMisses++;
+    }
 
     return null;
   }
@@ -158,6 +173,7 @@ export class AssetCache {
   getStats(): {
     memory: { size: number; hits: number; misses: number };
     persistent: { size: number; hits: number; misses: number };
+    remote: { size: number; hits: number; misses: number; errors: number };
   } {
     const memoryStats = this.memoryCache.getStats();
     const persistentStats = this.persistentCache ? this.persistentCache.getStats() : { size: 0, hits: 0, misses: 0 };
@@ -165,6 +181,13 @@ export class AssetCache {
     return {
       memory: memoryStats,
       persistent: persistentStats,
+      remote: {
+        // No remote cache client exists yet, so there is nothing to size.
+        size: 0,
+        hits: this.remoteHits,
+        misses: this.remoteMisses,
+        errors: this.remoteErrors,
+      },
     };
   }
 
