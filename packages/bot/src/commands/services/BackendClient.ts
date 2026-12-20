@@ -126,7 +126,7 @@ export class SafeBackendClient implements BackendClient {
 
     throw new CommandError({
       code: 'BACKEND_ERROR',
-      message: lastError?.message || 'Failed to execute command',
+      message: 'Failed to execute command',
       recoverable: true,
       details: { endpoint, attempts: this.retryConfig.maxAttempts },
     });
@@ -186,7 +186,7 @@ export class SafeBackendClient implements BackendClient {
 
     throw new CommandError({
       code: 'BACKEND_ERROR',
-      message: lastError?.message || 'Failed to execute workflow',
+      message: 'Failed to execute workflow',
       recoverable: true,
       details: { endpoint, attempts: this.retryConfig.maxAttempts },
     });

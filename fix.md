@@ -1,11 +1,11 @@
-#1318 [SDK] Implement remote reads in the asset intelligence cache
+#1317 [Bot] Prevent sensitive transaction data from entering Discord error logs
 Repo Avatar
 gear5labs/chenpilot
 Problem
-AssetCache documents L1, L2, and L3 reads, but the configured remote cache layer is currently a TODO.
+Several adapter error paths log exception messages or backend failures, so future errors could include payloads or recipient data.
 
 Acceptance criteria
-Read a remote entry after memory and persistent misses and promote valid results into configured local layers.
-Test remote miss, hit, expiration, malformed entry, and unavailable-provider behavior.
+Define a shared redaction boundary for interaction and backend errors before logging.
+Use sentinel secrets in tests and assert they are absent from captured logs and replies.
 Add focused automated tests for success, failure, and boundary conditions.
 Update the owning documentation when behavior or configuration changes.

@@ -13,6 +13,7 @@ import {
   StateMachineError,
   StateMachineErrorCode,
 } from '../core.js';
+import { redactForLog } from '../../../observability/redaction';
 
 /**
  * Long-running workflow state
@@ -545,7 +546,7 @@ const logger = {
   },
   error: (...args: unknown[]) => {
     // @ts-ignore - console should be available at runtime
-    if (typeof console !== 'undefined') console.error(...args);
+    if (typeof console !== 'undefined') console.error(...args.map((arg) => typeof arg === 'string' ? arg : redactForLog(arg)));
   },
 };
 

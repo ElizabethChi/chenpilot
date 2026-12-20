@@ -197,9 +197,9 @@ export class StateMachineEngine {
     } catch (error) {
       const stateMachineError: StateMachineError = {
         code: StateMachineErrorCode.HANDLER_ERROR,
-        message: error instanceof Error ? error.message : String(error),
+        message: 'State machine handler failed',
         recoverable: true,
-        details: { error },
+        details: { errorClass: error instanceof Error ? error.name : 'UnknownError' },
       };
 
       // Add to history

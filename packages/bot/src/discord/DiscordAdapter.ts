@@ -39,6 +39,7 @@ import {
   InMemoryCommandAuditSink,
   recordCommandDecision,
 } from './commandAudit';
+import { redactForLog } from '../observability/redaction';
 
 /**
  * Channels that can receive a plain-text follow-up (warning notice or
@@ -418,7 +419,7 @@ export class DiscordAdapter {
         await interaction.deferReply();
         isDeferred = true;
       } catch (error) {
-        console.error('[DiscordAdapter] Failed to defer command interaction:', error);
+        console.error('[DiscordAdapter] Failed to defer command interaction:', redactForLog(error));
       }
     }
 
@@ -513,7 +514,7 @@ export class DiscordAdapter {
       await this.enforceModerationDecision(message, result);
     } catch (error) {
       // Moderation must never break normal message handling.
-      console.error('[DiscordAdapter] Moderation error:', error);
+      console.error('[DiscordAdapter] Moderation error:', redactForLog(error));
     }
   }
 
@@ -536,7 +537,7 @@ export class DiscordAdapter {
       } catch (error) {
         // Message may already be gone, or the bot may lack permissions —
         // still proceed to notify/escalate so moderators see the flag.
-        console.error('[DiscordAdapter] Failed to delete moderated message:', error);
+        console.error('[DiscordAdapter] Failed to delete moderated message:', redactForLog(error));
       }
     }
 
@@ -575,7 +576,7 @@ export class DiscordAdapter {
 
       await channel.send(report);
     } catch (error) {
-      console.error('[DiscordAdapter] Failed to post moderation escalation log:', error);
+      console.error('[DiscordAdapter] Failed to post moderation escalation log:', redactForLog(error));
     }
   }
 
