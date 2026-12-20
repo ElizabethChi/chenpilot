@@ -257,6 +257,43 @@ export class StateMachineEngine {
   }
 
   /**
+   * Find the user's active instance of a specific machine, if any. Used to
+   * detect that a multi-step command was interrupted (the user still has a
+   * pending instance) before starting a new one for the same command.
+   */
+  findActiveInstance<TState extends State>(
+    machineId: string,
+    userId: string
+  ): StateMachineInstance<TState> | undefined {
+    return this.getUserInstances<TState>(userId).find(
+      instance => instance.machineId === machineId
+    );
+  }
+
+  /**
+   * Start a new instance, unless the user already has one active for this
+   * machine — in which case the caller should offer a resume-or-cancel
+   * prompt (see recoveryPrompt.ts) instead of silently starting a second,
+   * conflicting instance alongside the interrupted one.
+   */
+  async startOrOfferRecovery<TState extends State, TInput, TOutput>(
+    machineId: string,
+    context: StateContext,
+    initialState?: Partial<TState>
+  ): Promise<
+    | { kind: 'started'; instance: StateMachineInstance<TState> }
+    | { kind: 'recoverable'; instance: StateMachineInstance<TState> }
+  > {
+    const existing = this.findActiveInstance<TState>(machineId, context.userId);
+    if (existing) {
+      return { kind: 'recoverable', instance: existing };
+    }
+
+    const instance = await this.start<TState, TInput, TOutput>(machineId, context, initialState);
+    return { kind: 'started', instance };
+  }
+
+  /**
    * Get all instances for a specific machine
    */
   getMachineInstances<TState extends State>(machineId: string): StateMachineInstance<TState>[] {
